@@ -76,6 +76,10 @@ export default {
   // Upgrade
   promoNote: "First month for new subscribers, then ${price}/month",
   whatUsersSay: "What Users Say",
+  savedHours: "{hours} Hours",
+  savedWithNind: "Saved with nind ai",
+  savedHoursSub: "The time it would take to create or edit ~{count} videos manually, including scripting, visuals, voiceovers, and subtitles",
+  later: "Later",
   selectCreditAmount: "Select credit amount",
   checkoutFailed: "Could not open checkout. Please try again.",
   // Help & Support

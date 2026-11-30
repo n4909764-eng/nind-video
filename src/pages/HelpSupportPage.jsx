@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import { NindLogo } from "@/components/custom/NindLogo";
 import { useNavigate, Link } from "react-router-dom";
 import { ChevronRight, Search, X, ChevronDown, ChevronUp, Mail } from "lucide-react";
 import { toast } from "sonner";
@@ -10,16 +11,7 @@ const API = `${process.env.REACT_APP_BACKEND_URL || ""}/api`;
 const SUPPORT_EMAIL = "support@nind.pro";
 const COLLAPSED_FULL = 4;
 
-const LogoSvg = ({ className = "h-7 w-auto" }) => (
-  <img
-    src="/assets/nind-logo-white-sm.png"
-    srcSet="/assets/nind-logo-white-sm.png 1x, /assets/nind-logo-white.png 3x"
-    alt="nind"
-    className={className}
-    draggable={false}
-    style={{ height: 32, width: "auto", display: "block" }}
-  />
-);
+const LogoSvg = ({ className = "h-7 w-auto" }) => <NindLogo className={className} height={32} />;
 
 const ChevronLeftTriangle = ({ className = "w-5 h-5 text-white" }) => (
   <svg

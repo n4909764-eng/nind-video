@@ -29,6 +29,9 @@ export const SubscriptionSuccessPage = () => {
   const [paymentData, setPaymentData] = useState(null);
   const stars = useMemo(() => generateStars(100), []);
 
+  // Reaching this page means checkout finished: don't show the "come back" offer on /upgrade later.
+  useEffect(() => { try { sessionStorage.removeItem("nind_checkout_pending"); } catch (_) { /* ignore */ } }, []);
+
   useEffect(() => {
     if (!sessionId) { setStatus("error"); return; }
     let cancelled = false;

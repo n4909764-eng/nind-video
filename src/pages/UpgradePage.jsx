@@ -7,6 +7,33 @@ import { reviewText } from "../data/reviews.i18n";
 import { toast } from "sonner";
 
 const API = `${process.env.REACT_APP_BACKEND_URL || ""}/api`;
+const CHECKOUT_PENDING_KEY = "nind_checkout_pending";
+// Hours / videos saved per plan, shown when the user comes back from checkout without paying.
+const SAVED_TIME = { starter: { hours: 30, videos: 40 }, 3000: { hours: 180, videos: 240 }, 6000: { hours: 360, videos: 480 }, 9000: { hours: 540, videos: 720 } };
+
+const ReturnOfferModal = ({ offer, t, onTryAgain, onLater, busy }) => {
+  const saved = offer.plan === "pro" ? (SAVED_TIME[offer.credits] || SAVED_TIME[3000]) : SAVED_TIME.starter;
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === "Escape") onLater(); };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onLater]);
+  return (
+    <div className="return-offer-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onLater(); }} data-testid="return-offer">
+      <div className="return-offer-modal" role="dialog" aria-modal="true" aria-labelledby="return-offer-hours">
+        <div className="return-offer-hours-wrap">
+          <span className="return-offer-hours" id="return-offer-hours" data-testid="return-offer-hours">{t("savedHours", { hours: saved.hours })}</span>
+        </div>
+        <h3 className="return-offer-heading">{t("savedWithNind")}</h3>
+        <p className="return-offer-sub">{t("savedHoursSub", { count: saved.videos })}</p>
+        <div className="return-offer-actions">
+          <button type="button" className="pricing-subscribe-btn return-offer-try" onClick={onTryAgain} disabled={busy} data-testid="return-offer-try">{t("tryAgain")}</button>
+          <button type="button" className="return-offer-later" onClick={onLater} data-testid="return-offer-later">{t("later")}</button>
+        </div>
+      </div>
+    </div>
+  );
+};
 
 // Credits icon (exact same as in Profile page)
 const CreditsIcon = ({ className, color = "currentColor" }) => (
@@ -186,26 +213,73 @@ const UpgradePage = () => {
   }, [proCreditsOpen]);
 
   // Opens the Whop checkout for the chosen plan; the server attaches the user id as checkout metadata.
-  const startCheckout = async (planKey) => {
+  // opts lets "Try again" reopen exactly the same plan/credits/cycle the user left.
+  const startCheckout = async (planKey, opts = {}) => {
     let user = null;
     try { user = JSON.parse(localStorage.getItem("slind_user") || "null"); } catch (_) { /* ignore */ }
     const userId = user?.user_id || user?.id;
     if (!userId) { navigate("/auth"); return; }
+    const credits = planKey === "pro" ? (opts.credits || proCredits) : 500;
+    const cycle = opts.cycle || billingCycle;
     setCheckoutLoading(planKey);
     try {
       const res = await fetch(`${API}/subscription/checkout`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ user_id: userId, tier: planKey === "pro" ? "creator" : "starter", credits: planKey === "pro" ? proCredits : 500, cycle: billingCycle }),
+        body: JSON.stringify({ user_id: userId, tier: planKey === "pro" ? "creator" : "starter", credits, cycle }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.url) { const err = new Error(data.message || "checkout_failed"); err.response = { status: res.status, data }; throw err; }
+      try {
+        sessionStorage.setItem(CHECKOUT_PENDING_KEY, JSON.stringify({ plan: planKey, credits, cycle, ts: Date.now(), left: false }));
+      } catch (_) { /* storage unavailable */ }
       window.location.href = data.url;
     } catch (e) {
       toast.error(apiErrorMessage(e, "checkoutFailed"));
       setCheckoutLoading(null);
     }
   };
+
+  // "Came back from Whop without paying" popup: shown once per return.
+  const [returnOffer, setReturnOffer] = useState(null);
+  useEffect(() => {
+    const read = () => {
+      try { return JSON.parse(sessionStorage.getItem(CHECKOUT_PENDING_KEY) || "null"); } catch (_) { return null; }
+    };
+    const show = (pending) => {
+      try { sessionStorage.removeItem(CHECKOUT_PENDING_KEY); } catch (_) { /* ignore */ }
+      if (!pending || Date.now() - (pending.ts || 0) > 6 * 3600 * 1000) return;
+      setCheckoutLoading(null);
+      setReturnOffer({ plan: pending.plan, credits: pending.credits, cycle: pending.cycle });
+    };
+    // Fresh page load with a pending flag means the user navigated back from checkout.
+    const initial = read();
+    if (initial) show(initial);
+    const markLeft = () => {
+      const p = read();
+      if (p && !p.left) { try { sessionStorage.setItem(CHECKOUT_PENDING_KEY, JSON.stringify({ ...p, left: true })); } catch (_) { /* ignore */ } }
+    };
+    const onPageShow = (e) => {
+      const p = read();
+      if (p && (e.persisted || p.left)) show(p);
+      else setCheckoutLoading(null);
+    };
+    const onReturn = () => {
+      if (document.visibilityState === "hidden") { markLeft(); return; }
+      const p = read();
+      if (p && p.left) show(p);
+    };
+    window.addEventListener("pagehide", markLeft);
+    window.addEventListener("pageshow", onPageShow);
+    document.addEventListener("visibilitychange", onReturn);
+    window.addEventListener("focus", onReturn);
+    return () => {
+      window.removeEventListener("pagehide", markLeft);
+      window.removeEventListener("pageshow", onPageShow);
+      document.removeEventListener("visibilitychange", onReturn);
+      window.removeEventListener("focus", onReturn);
+    };
+  }, []);
 
   const reviewsScrollerRef = useRef(null);
   const isDraggingReviews = useRef(false);
@@ -441,6 +515,15 @@ const UpgradePage = () => {
 
   return (
     <div className="upgrade-page">
+      {returnOffer && (
+        <ReturnOfferModal
+          offer={returnOffer}
+          t={t}
+          busy={!!checkoutLoading}
+          onLater={() => setReturnOffer(null)}
+          onTryAgain={() => { const o = returnOffer; startCheckout(o.plan, { credits: o.credits, cycle: o.cycle }); }}
+        />
+      )}
       {/* Header with close button (left) */}
       <header className="upgrade-header">
         <button className="upgrade-close-btn" onClick={() => navigate("/")}>

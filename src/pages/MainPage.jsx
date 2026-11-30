@@ -1,4 +1,5 @@
 import { useState, useEffect, useLayoutEffect, useRef, useCallback } from "react";
+import { NindLogo } from "@/components/custom/NindLogo";
 import { useNavigate, Link } from "react-router-dom";
 import { Plus, ArrowUp, X, Loader2, Search, ChevronRight, ChevronLeft, Check, MoreVertical, Download, Edit2, Trash2 } from "lucide-react";
 import { toast } from "sonner";
@@ -18,10 +19,8 @@ const SPEECH_LOCALES = { en: "en-US", ru: "ru-RU", de: "de-DE", fr: "fr-FR", es:
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 const API = `${BACKEND_URL}/api`;
 
-// Logo SVG component
-const LogoSvg = ({ className }) => (
-  <img src="/assets/nind-logo-white-sm.png" srcSet="/assets/nind-logo-white-sm.png 1x, /assets/nind-logo-white.png 3x" alt="nind" className={className} draggable={false} style={{ height: 32, width: "auto", display: "block" }} />
-);
+// Logo: inline SVG component (instant, no image request)
+const LogoSvg = ({ className }) => <NindLogo className={className} height={32} />;
 
 // Search icon SVG (user's custom)
 const SearchIconCustom = ({ className }) => (

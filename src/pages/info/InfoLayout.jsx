@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
+import { NindLogo } from "@/components/custom/NindLogo";
 import { Link, useNavigate } from "react-router-dom";
 
-const BRAND_LOGO = "/assets/nind-logo-white-sm.png";
 export const SUPPORT_EMAIL = "support@nind.pro";
 
 // Inline markup: [text](href), **bold**, and bare support e-mail addresses.
@@ -119,7 +119,7 @@ export default function InfoLayout({ page }) {
     <div className="info-page">
       <header className="info-header">
         <Link to="/" className="info-logo" aria-label="nind ai home">
-          <img src={BRAND_LOGO} alt="nind ai" draggable={false} />
+          <NindLogo height={28} title="nind ai" />
         </Link>
         <button type="button" className="info-back" onClick={() => navigate("/")}>← Back to home</button>
       </header>
