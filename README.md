@@ -76,3 +76,15 @@ Webhook `POST /api/webhooks/whop` (Standard Webhooks signature with `WHOP_WEBHOO
 - Payments that can't be mapped to a user are kept in `db.whop_unmatched`.
 
 Register after deploy: Whop dashboard → Developer → Webhooks → URL `https://nind.pro/api/webhooks/whop`, events `payment.succeeded`, `membership.activated`, `membership.updated` (and `membership.deactivated` if offered), API version v1; put its secret into `WHOP_WEBHOOK_SECRET`.
+
+## Admin panel (hidden)
+
+- `npm run admin:setup` creates a random secret URL path, a strong password (bcrypt hash) and a TOTP 2FA secret.
+  It writes `ADMIN_PATH`, `ADMIN_PASSWORD_HASH`, `ADMIN_TOTP_SECRET` into `.env` and the plain credentials + authenticator QR
+  into `../secrets/` (chmod 600). Nothing is printed. Restart the server afterwards.
+- `npm run build` also builds the panel (`admin-dist/`, separate bundle; the public app contains no admin code).
+- The panel lives only at `https://<host><ADMIN_PATH>/`: no links, `noindex`, and every other request there
+  (and every admin API call without a session) gets exactly the same response as any unknown URL.
+- Sign-in: password + 6-digit authenticator code; lockout after 5 wrong tries per IP; 2 h session (30 min idle).
+- Stats come from `data/db.json`: users, generations, subscriptions, Whop payments (`payments_log`),
+  and first-party anonymous visitor counting (`nvid` cookie, no third-party analytics).

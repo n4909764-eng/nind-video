@@ -5,7 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
-    "build": "vite build",
+    "build": "vite build && vite build -c vite.admin.config.ts",
+    "build:admin": "vite build -c vite.admin.config.ts",
+    "admin:setup": "tsx tools/admin-setup.ts",
     "start": "NODE_ENV=production tsx server.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
@@ -28,6 +30,7 @@
     "@types/multer": "^2.3.0",
     "@vitejs/plugin-react": "^6.1.1",
     "axios": "^1.21.0",
+    "bcryptjs": "^3.0.3",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "dotenv": "^17.2.3",
@@ -51,6 +54,7 @@
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
     "esbuild": "^0.27.0",
+    "qrcode": "^1.5.4",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2"

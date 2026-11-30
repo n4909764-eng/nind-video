@@ -14,6 +14,7 @@ import { planCreation, estimateCreation, runLongVideoPipeline, decideSourceLayou
 import { probeVideo } from './smartReframe';
 import { moderatePrompt, moderateMedia, recordViolation, restriction, POLICY_MSG, FILE_POLICY_MSG, Violation } from './moderation';
 import { CaptionStyle } from './captionStyle';
+import { mountAdmin, visitorTracker } from './admin';
 import { startGoogleAuth, handleGoogleCallback, consumeGoogleTicket, authOrigin, mergeGoogleProfile, GoogleProfile } from './googleAuth';
 
 dotenv.config();
@@ -118,6 +119,7 @@ interface User {
   mod_violations?: Violation[];
   mod_blocked_until?: string;
   mod_flagged?: boolean;       // set after 10 violations: generation disabled until an admin clears it
+  subscribed_at?: string;      // when the current subscription started (admin stats)
 }
 
 interface Database {
@@ -133,6 +135,26 @@ interface Database {
   whop_topups?: Record<string, { user_id: string; credits: number; created_at: string }>;
   support_requests?: SupportRequest[];
   sessions?: Record<string, SessionRec>;     // sha256(token) -> session
+  // Admin stats (first-party only, no third-party analytics)
+  payments_log?: PaymentRec[];               // every paid Whop event with its amount and time
+  visitors?: Record<string, { f: number; l: number; u?: string }>; // anonymous visitor id -> first/last seen (ms), linked user
+  activity_days?: Record<string, number>;    // 'YYYY-MM-DD' (UTC) -> unique active visitors that day
+}
+
+interface PaymentRec { id: string; user_id: string; kind: 'subscription' | 'topup'; plan_key?: string; credits: number; amount_usd: number; promo?: boolean; created_at: string }
+
+/** Payment amount in USD from a Whop payment object (falls back to our list price). */
+function paidAmount(d: any, fallback: number): number {
+  for (const k of ['final_amount', 'usd_total', 'total', 'subtotal', 'amount']) {
+    const v = Number(d?.[k]);
+    if (Number.isFinite(v) && v > 0) return v > fallback * 20 && fallback > 0 ? Math.round(v) / 100 : Math.round(v * 100) / 100; // cents guard
+  }
+  return fallback;
+}
+function logPayment(rec: PaymentRec) {
+  if (!db.payments_log) db.payments_log = [];
+  if (rec.id && db.payments_log.some((p) => p.id === rec.id)) return;
+  db.payments_log.push(rec);
 }
 
 interface SessionRec { user_id: string; created_at: string; expires_at: number }
@@ -270,6 +292,17 @@ app.use((req, res, next) => {
 });
 app.use(express.json({ limit: '2mb' }));
 app.use(express.urlencoded({ extended: true, limit: '2mb' }));
+
+// Hidden admin panel (secret path from ADMIN_PATH; disabled = everything there behaves like any unknown URL)
+// and first-party anonymous visitor counting for its stats.
+mountAdmin(app, {
+  getDb: () => db as any,
+  saveDb,
+  distDir: path.resolve(__dirname, 'admin-dist'),
+  plans: PLANS,
+  topups: TOPUPS,
+});
+app.use(visitorTracker({ getDb: () => db as any, saveDb, sessionUserId: (req) => sessionUser(req)?.user_id }));
 
 // Static uploads serving (work_* folders hold intermediates/state of jobs and are not public)
 const blockWorkDirs = (req: Request, res: Response, next: any) => (/^\/work_/.test(req.path) ? res.status(404).end() : next());
@@ -1337,6 +1370,7 @@ function activateSubscription(user: User, plan: PlanDef, membershipId?: string |
   user.plan = plan.tier === 'starter' ? 'starter' : 'pro';
   user.plan_key = plan.key;
   user.billing_cycle = plan.cycle;
+  if (user.subscription_status !== 'active' && user.subscription_status !== 'trialing') user.subscribed_at = new Date().toISOString();
   user.subscription_status = 'active';
   user.cancel_at_period_end = false;
   user.ever_subscribed = true;
@@ -1388,7 +1422,9 @@ function processWhopEvent(evt: any): string {
       user.last_deposit = Math.max(user.last_deposit || 0, user.credits);
       if (payId) db.whop_payments![payId] = user.user_id;
       if (!db.whop_topups) db.whop_topups = {};
-      db.whop_topups[payId || `t_${Date.now()}`] = { user_id: user.user_id, credits: pack.credits, created_at: new Date().toISOString() };
+      const topKey = payId || `t_${Date.now()}`;
+      db.whop_topups[topKey] = { user_id: user.user_id, credits: pack.credits, created_at: new Date().toISOString() };
+      logPayment({ id: topKey, user_id: user.user_id, kind: 'topup', credits: pack.credits, amount_usd: paidAmount(d, pack.price), created_at: new Date().toISOString() });
       console.log(`[whop] top-up ${payId} -> ${user.user_id} +${pack.credits} credits`);
       return 'topup_granted';
     }
@@ -1408,6 +1444,7 @@ function processWhopEvent(evt: any): string {
     user.next_credit_at = plan.cycle === 'annual' ? new Date(now + 30 * DAY).toISOString() : undefined;
     user.period_end = new Date(now + (plan.cycle === 'annual' ? 365 : 30) * DAY).toISOString();
     if (payId) db.whop_payments![payId] = user.user_id;
+    logPayment({ id: payId || `s_${Date.now()}`, user_id: user.user_id, kind: 'subscription', plan_key: plan.key, credits: plan.credits, amount_usd: paidAmount(d, promoUsed ? STARTER_PROMO.price : plan.price), promo: promoUsed || undefined, created_at: new Date().toISOString() });
     console.log(`[whop] ${payId} -> ${user.user_id} ${plan.key} (+${plan.credits} credits, reason ${d.billing_reason || '-'})`);
     return 'granted';
   }

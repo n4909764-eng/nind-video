@@ -2,6 +2,7 @@
 @import url('https://fonts.googleapis.com/css2?family=Baloo+2:wght@400;500;600;700&display=swap');
 
 @import "tailwindcss";
+@source not "../admin";
 
 /* Global Headings: match registration typography across the entire project */
 h1, h2, h3, h4, 
