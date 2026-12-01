@@ -8,7 +8,7 @@ import crypto from 'crypto';
 import { spawn } from 'child_process';
 import https from 'https';
 import dotenv from 'dotenv';
-import { runVideoPipeline, newCostTracker, CostTracker, levelCfg, normLevel, Level, ffmpeg, withCleanOutput, stripProvenance } from './videoPipeline';
+import { runVideoPipeline, newCostTracker, CostTracker, levelCfg, normLevel, Level, ffmpeg, withCleanOutput, stripProvenance, run, pyBin } from './videoPipeline';
 import { applyCreatedEdit, runSourceEdit, applySourceEdit, SourceState } from './editEngine';
 import { planCreation, estimateCreation, runLongVideoPipeline, decideSourceLayout } from './longForm';
 import { probeVideo } from './smartReframe';
@@ -374,6 +374,14 @@ mountAdmin(app, {
   },
 });
 app.use(visitorTracker({ getDb: () => db as any, saveDb, sessionUserId: (req) => sessionUser(req)?.user_id }));
+
+// Startup self-check: without the media Python env (faster-whisper, rembg, OpenCV) videos silently degrade
+// (proportional subtitle timing, no word sync, chroma-key cut-outs) or fail at the subtitle step. Shout about it.
+setTimeout(async () => {
+  const r = await run(pyBin(), ['-c', 'import faster_whisper, rembg, cv2, fontTools, PIL, numpy, onnxruntime'], { timeoutMs: 60_000 });
+  if (r.code !== 0) console.error(`❌ MEDIA_PYTHON (${pyBin()}) is missing the media helper packages: video generation will be broken or degraded. Install tools/requirements.txt into it. ${r.err.trim().split('\n').pop() || ''}`);
+  else console.log(`✅ media helpers OK (${pyBin()})`);
+}, 1000).unref?.();
 
 // Static uploads serving (work_* folders hold intermediates/state of jobs and are not public)
 const blockWorkDirs = (req: Request, res: Response, next: any) => (/^\/work_/.test(req.path) ? res.status(404).end() : next());

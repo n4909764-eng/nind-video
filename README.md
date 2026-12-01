@@ -8,8 +8,8 @@ React 19 + Vite front end, Express API (`server.ts`, run with `tsx`), ffmpeg ren
 
 ```bash
 npm install
-python3 -m venv .venv && .venv/bin/pip install faster-whisper "rembg[cpu]" fonttools pillow numpy
-cp .env.example .env   # set OPENROUTER_API_KEY and MEDIA_PYTHON=.venv/bin/python
+python3 -m venv pyenv && pyenv/bin/pip install -r tools/requirements.txt   # not ".venv": dot-folders can be wiped on box rebuilds
+cp .env.example .env   # set OPENROUTER_API_KEY and MEDIA_PYTHON=pyenv/bin/python (absolute path is safest)
 npm run build && npm start          # production (serves dist/) on $PORT
 # or: npm run dev                   # Vite middleware
 ```
