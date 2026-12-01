@@ -133,4 +133,14 @@ export default {
   errInvalidPack: "Wähle eines der Credit-Pakete.",
   errSignInAgain: "Bitte melde dich erneut an.",
   backToPlans: "Zurück zu den Plänen",
+  // Starter+ / watermark / credits help (t119)
+  starterPlusPlanName: "Starter+",
+  noWatermark: "Kein Wasserzeichen",
+  creditsHelpAria: "So funktionieren Credits",
+  creditsHelpTitle: "So funktionieren Credits",
+  creditsHelp1: "Mit Credits bezahlst du alles, was du erstellst. Jedes Video und jede Bearbeitung verbraucht Credits, je nach nötiger Verarbeitung und gewählter Qualitätsstufe.",
+  creditsHelp2: "Mit einem Abo werden die Credits deines Plans jeden Monat deinem Guthaben gutgeschrieben, solange das Abo aktiv ist. Jede monatliche Aufladung stellt die Plan-Credits wieder her; nicht genutzte Plan-Credits werden nicht in den nächsten Monat übertragen.",
+  creditsHelp3: "Brauchst du vor der nächsten Aufladung mehr? Du kannst auf dieser Seite Credits nachkaufen, aber nur mit einem aktiven Abo. Nachgekaufte Credits verfallen nicht.",
+  creditsHelp4: "Neue Konten erhalten einmalig 10 kostenlose Willkommens-Credits.",
+  gotIt: "Verstanden",
 };

@@ -133,4 +133,14 @@ export default {
   errInvalidPack: "Elige uno de los paquetes de créditos.",
   errSignInAgain: "Vuelve a iniciar sesión.",
   backToPlans: "Volver a los planes",
+  // Starter+ / watermark / credits help (t119)
+  starterPlusPlanName: "Starter+",
+  noWatermark: "Sin marca de agua",
+  creditsHelpAria: "Cómo funcionan los créditos",
+  creditsHelpTitle: "Cómo funcionan los créditos",
+  creditsHelp1: "Los créditos pagan todo lo que creas. Cada video o edición usa créditos según el procesamiento que necesita y el nivel de calidad que elijas.",
+  creditsHelp2: "Con una suscripción, los créditos de tu plan se añaden a tu saldo cada mes mientras la suscripción esté activa. Cada recarga mensual restablece los créditos del plan; los créditos del plan no usados no pasan al mes siguiente.",
+  creditsHelp3: "¿Necesitas más antes de la próxima recarga? Puedes comprar créditos extra en esta página, pero solo con una suscripción activa. Los créditos comprados no caducan.",
+  creditsHelp4: "Las cuentas nuevas reciben una vez 10 créditos de bienvenida gratis.",
+  gotIt: "Entendido",
 };

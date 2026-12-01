@@ -326,6 +326,50 @@ function IntroCard() {
   );
 }
 
+// Revenue -> Whop fees -> affiliate -> taxes/other -> API cost -> net profit. "est." marks estimated parts.
+function ProfitCard({ fin, period }) {
+  const [scope, setScope] = useState("period");
+  const pr = fin.profit?.[scope === "period" ? "period" : "all_time"];
+  if (!pr) return null;
+  const rates = fin.profit.rates || {};
+  const est = (v) => (v > 0 ? <span className="est" title="Estimated">est. {fmtUsd(v)}</span> : null);
+  const rows = [
+    { k: "Revenue", v: pr.revenue, sub: `${fmtNum(pr.payments)} payments` },
+    { k: "Whop fees", v: -pr.whop_fees, sub: pr.whop_fees_estimated > 0 ? <>actual {fmtUsd(pr.whop_fees_actual)} · {est(pr.whop_fees_estimated)}</> : "actual, from Whop", id: "fees" },
+    { k: `Affiliate commission`, v: -pr.affiliate, sub: pr.affiliate_estimated > 0 ? <>actual {fmtUsd(pr.affiliate_actual)} · {est(pr.affiliate_estimated)}</> : `${rates.affiliate_pct ?? 30}% on referred sales`, id: "aff" },
+    ...(pr.other > 0 ? [{ k: "Taxes & other Whop deductions", v: -pr.other, sub: "actual, from Whop" }] : []),
+    { k: "API cost (OpenRouter)", v: -pr.api_cost, sub: "recorded per video and edit", id: "api" },
+  ];
+  const or = fin.openrouter;
+  return (
+    <div className="profit-card" data-testid="adm-profit">
+      <div className="profit-head">
+        <div className="sec-title" style={{ margin: 0 }}>Profit</div>
+        <div className="mini-seg">
+          <button type="button" className={scope === "period" ? "on" : ""} onClick={() => setScope("period")}>{PERIODS.find((p) => p.id === period)?.label}</button>
+          <button type="button" className={scope === "all" ? "on" : ""} onClick={() => setScope("all")}>All time</button>
+        </div>
+      </div>
+      <div className="profit-rows">
+        {rows.map((r) => (
+          <div className="profit-row" key={r.k} data-testid={r.id ? `adm-profit-${r.id}` : undefined}>
+            <div className="profit-k"><span>{r.k}</span><small>{r.sub}</small></div>
+            <b className={r.v < 0 ? "neg" : ""}>{r.v < 0 ? `−${fmtUsd(-r.v)}` : fmtUsd(r.v)}</b>
+          </div>
+        ))}
+        <div className="profit-row total" data-testid="adm-profit-net">
+          <div className="profit-k"><span>Net profit</span>{pr.revenue > 0 && <small>{Math.round((pr.net / pr.revenue) * 100)}% margin</small>}</div>
+          <b className={pr.net < 0 ? "neg" : "pos"}>{pr.net < 0 ? `−${fmtUsd(-pr.net)}` : fmtUsd(pr.net)}</b>
+        </div>
+      </div>
+      <p className="profit-note">
+        Whop fees and affiliate commissions are read from each payment&apos;s fee lines on Whop ({fmtNum(pr.synced)} of {fmtNum(pr.payments)} synced). Until a payment is synced, fees are estimated at {rates.fee_pct ?? 2.7}% + {fmtUsd(rates.fee_fixed ?? 0.3)} and affiliate sales at {rates.affiliate_pct ?? 30}%.
+        {or ? <> OpenRouter account spend (all usage of the key, incl. tests): today {fmtUsd(or.day ?? 0)}, this month {fmtUsd(or.month ?? 0)}, all time {fmtUsd(or.total ?? 0)}.</> : null}
+      </p>
+    </div>
+  );
+}
+
 function FinanceTab({ fin, period }) {
   if (!fin) return <div className="loading">Loading...</div>;
   const delta = fin.prev_revenue == null ? null : fin.prev_revenue === 0 ? (fin.revenue > 0 ? "new" : null) : ((fin.revenue - fin.prev_revenue) / fin.prev_revenue) * 100;
@@ -349,6 +393,7 @@ function FinanceTab({ fin, period }) {
           </div>
         ))}
       </div>
+      <ProfitCard fin={fin} period={period} />
       <div className="fin-chart">
         <div className="sec-title">Revenue</div>
         <LineChart series={fin.series} previous={null} labels={fin.labels} period={period} step={fin.step} theme="light" money height={170} />

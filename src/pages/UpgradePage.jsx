@@ -226,7 +226,8 @@ const UpgradePage = () => {
       const res = await fetch(`${API}/subscription/checkout`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ user_id: userId, tier: planKey === "pro" ? "creator" : "starter", credits, cycle }),
+        // "starterplus" is the regular $20 Starter (no watermark): the server must not swap in the intro price.
+        body: JSON.stringify({ user_id: userId, tier: planKey === "pro" ? "creator" : "starter", credits, cycle, ...(planKey === "starterplus" ? { intro: false } : {}) }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.url) { const err = new Error(data.message || "checkout_failed"); err.response = { status: res.status, data }; throw err; }
@@ -401,6 +402,21 @@ const UpgradePage = () => {
         t("starterFeature5"),
       ],
     },
+    // Regular $20 Starter = same as Starter plus "No watermark". Shown as "Starter+" next to the intro card.
+    starterplus: {
+      name: t("starterPlusPlanName") || "Starter+",
+      monthlyPrice: 20,
+      annualPrice: 16,
+      credits: 500,
+      features: [
+        t("starterFeature1"),
+        t("starterFeature2"),
+        t("starterFeature3"),
+        t("starterFeature4"),
+        t("starterFeature5"),
+        t("noWatermark"),
+      ],
+    },
     pro: {
       name: t("creatorPlanName") || "Creator",
       monthlyPrice: proPrices.monthly,
@@ -564,10 +580,24 @@ const UpgradePage = () => {
         </div>
 
         {/* Pricing Cards */}
-        <div className="upgrade-pricing-cards">
-          <PricingCard plan={plans.starter} planKey="starter" />
-          <PricingCard plan={plans.pro} planKey="pro" />
-        </div>
+        {/* While the $12.99 intro is live for this user (monthly only): Starter $12.99 (watermark), Starter+ $20, Creator.
+            Otherwise the regular $20 Starter, which has no watermark, plus Creator. */}
+        {(() => {
+          const threeUp = billingCycle === "monthly" && !!starterIntro?.show;
+          return (
+            <div className={`upgrade-pricing-cards${threeUp ? " three" : ""}`} data-testid="pricing-cards">
+              {threeUp ? (
+                <>
+                  <PricingCard plan={plans.starter} planKey="starter" />
+                  <PricingCard plan={plans.starterplus} planKey="starterplus" />
+                </>
+              ) : (
+                <PricingCard plan={{ ...plans.starterplus, name: plans.starter.name }} planKey="starter" />
+              )}
+              <PricingCard plan={plans.pro} planKey="pro" />
+            </div>
+          );
+        })()}
 
         {/* What Users Say Section */}
         <div className="upgrade-reviews-section">

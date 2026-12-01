@@ -133,4 +133,14 @@ export default {
   errInvalidPack: "Choisissez l’un des packs de crédits.",
   errSignInAgain: "Veuillez vous reconnecter.",
   backToPlans: "Retour aux forfaits",
+  // Starter+ / watermark / credits help (t119)
+  starterPlusPlanName: "Starter+",
+  noWatermark: "Sans filigrane",
+  creditsHelpAria: "Comment fonctionnent les crédits",
+  creditsHelpTitle: "Comment fonctionnent les crédits",
+  creditsHelp1: "Les crédits paient tout ce que vous créez. Chaque vidéo ou modification utilise des crédits selon le traitement nécessaire et le niveau de qualité choisi.",
+  creditsHelp2: "Avec un abonnement, les crédits de votre forfait sont ajoutés à votre solde chaque mois tant que l’abonnement est actif. Chaque recharge mensuelle rétablit les crédits du forfait ; les crédits du forfait non utilisés ne sont pas reportés au mois suivant.",
+  creditsHelp3: "Besoin de plus avant la prochaine recharge ? Vous pouvez acheter des crédits sur cette page, mais uniquement avec un abonnement actif. Les crédits achetés n’expirent pas.",
+  creditsHelp4: "Les nouveaux comptes reçoivent une seule fois 10 crédits de bienvenue gratuits.",
+  gotIt: "Compris",
 };

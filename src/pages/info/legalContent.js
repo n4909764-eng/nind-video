@@ -33,7 +33,7 @@ export const terms = {
     { h: "4. Credits", body: [
       "Creating and editing videos uses credits. The number of credits used depends on the processing actually required (for example script writing, voiceover, image generation, transcription, translation and rendering) and on the quality level you choose (Low, Default or High). The editor shows your balance, and a job is limited to the credits available in your account.",
       { ul: [
-        "New accounts receive **20 free welcome credits**, once per person.",
+        "New accounts receive **10 free welcome credits**, once per person.",
         "A new video can be started when you have at least 10 credits; an edit requires at least 3 credits. These minimums may change and are shown in the app.",
         "Subscription credits are added each billing month. Unused subscription credits expire at the start of the next subscription month; welcome credits and purchased top-up credits do not expire while your account is active.",
         "Credits have **no cash value**, are not legal tender, cannot be transferred, sold or exchanged, and are not refundable except as described in our [Refund Policy](/refunds).",
@@ -261,7 +261,7 @@ export const refunds = {
   ],
   sections: [
     { h: "1. Free welcome credits", body: [
-      "The 20 welcome credits given to new accounts are free and have no cash value. They cannot be refunded or exchanged.",
+      "The 10 welcome credits given to new accounts are free and have no cash value. They cannot be refunded or exchanged.",
     ] },
     { h: "2. Subscriptions", body: [
       { ul: [

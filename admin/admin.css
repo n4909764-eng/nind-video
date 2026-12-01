@@ -110,6 +110,24 @@ input { font: inherit; }
 .delta.down { color: #D93A3A; }
 .sec-title { margin: 22px 2px 8px; font-size: 17px; font-weight: 700; }
 .fin-chart { margin-top: 4px; }
+.profit-card { margin-top: 14px; border: 1px solid #ECECEF; border-radius: 20px; padding: 16px; animation: rise .25s ease both; }
+.profit-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+.mini-seg { display: inline-flex; background: #F1F1F4; border-radius: 999px; padding: 3px; }
+.mini-seg button { border: 0; background: transparent; font: inherit; font-size: 12px; font-weight: 600; color: rgba(0,0,0,.5); padding: 5px 10px; border-radius: 999px; cursor: pointer; }
+.mini-seg button.on { background: #fff; color: #111; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+.profit-rows { display: flex; flex-direction: column; }
+.profit-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid #F1F1F4; font-variant-numeric: tabular-nums; }
+.profit-row b { font-size: 15px; white-space: nowrap; }
+.profit-row b.neg { color: #B3261E; }
+.profit-row b.pos { color: #1A7F3C; }
+.profit-row.total { border-bottom: 0; padding-top: 12px; }
+.profit-row.total span { font-weight: 700; font-size: 15px; }
+.profit-row.total b { font-size: 20px; }
+.profit-k { display: flex; flex-direction: column; min-width: 0; }
+.profit-k span { font-size: 14px; color: #111; }
+.profit-k small { font-size: 12px; color: rgba(0,0,0,.45); margin-top: 2px; }
+.profit-k .est { color: #9A6B00; }
+.profit-note { margin: 6px 0 0; font-size: 12px; line-height: 1.45; color: rgba(0,0,0,.45); }
 .intro-card { margin-top: 18px; border: 1px solid #ECECEF; border-radius: 20px; padding: 16px; background: #FAFAFB; animation: rise .25s ease both; }
 .intro-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .intro-title { font-size: 16px; font-weight: 700; }

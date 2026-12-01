@@ -74,6 +74,22 @@ const TopUpPopup = ({ user, onClose, sheetRef, t }) => {
   );
 };
 
+// "How credits work" sheet (question mark on the balance card).
+const CreditsHelpPopup = ({ onClose, sheetRef, t }) => (
+  <div className="popup-overlay" onClick={onClose} data-testid="credits-help-popup">
+    <div className="confirm-popup topup-sheet credits-help-sheet" ref={sheetRef} onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-labelledby="credits-help-title">
+      <div className="popup-handle" />
+      <h3 className="topup-title" id="credits-help-title">{t("creditsHelpTitle")}</h3>
+      <ul className="credits-help-list">
+        {["creditsHelp1", "creditsHelp2", "creditsHelp3", "creditsHelp4"].map((k) => (
+          <li key={k}><span className="credits-help-dot" aria-hidden="true" /><span>{t(k)}</span></li>
+        ))}
+      </ul>
+      <button type="button" className="topup-pack-btn credits-help-ok" onClick={onClose} data-testid="credits-help-ok">{t("gotIt")}</button>
+    </div>
+  </div>
+);
+
 // Upgrade icon SVG (new from user)
 const UpgradeIcon = ({ className, color = "currentColor" }) => (
   <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 551 551" fill={color} className={className}>
@@ -185,6 +201,9 @@ export const ProfilePage = ({ user, onBack, onLogout, onUpdateUser, onUpgrade, c
   const closeConfirm = () => animateClose(confirmPopupRef.current, () => setShowConfirmPopup(null));
   const topUpPopupRef = useRef(null);
   const closeTopUp = () => animateClose(topUpPopupRef.current, () => setShowTopUp(false));
+  const [showCreditsHelp, setShowCreditsHelp] = useState(false);
+  const creditsHelpRef = useRef(null);
+  const closeCreditsHelp = () => animateClose(creditsHelpRef.current, () => setShowCreditsHelp(false));
 
   // Translation helper
   const t = (key, params) => getTranslation(selectedLanguage, key, params);
@@ -334,7 +353,7 @@ export const ProfilePage = ({ user, onBack, onLogout, onUpdateUser, onUpgrade, c
   const userPlan = user?.plan || 'free';
   const userCredits = user?.credits || 0;
   const hasSubscription = user?.subscription_status === 'active' || (!!user?.plan && user.plan !== 'free');
-  const lastDeposit = user?.last_deposit || Math.max(userCredits, 20);
+  const lastDeposit = user?.last_deposit || Math.max(userCredits, 10);
   
   const progressPercentage = lastDeposit > 0 ? Math.round((userCredits / lastDeposit) * 100) : 0;
   const progressColor = getProgressColor(progressPercentage);
@@ -397,6 +416,9 @@ export const ProfilePage = ({ user, onBack, onLogout, onUpdateUser, onUpgrade, c
                 {t('topUpBtn')}
               </button>
             )}
+            <button type="button" className="credits-help-btn" onClick={() => setShowCreditsHelp(true)} aria-label={t('creditsHelpAria')} title={t('creditsHelpAria')} data-testid="credits-help-btn">
+              <HelpCircle strokeWidth={2} />
+            </button>
           </div>
           <div className="credits-progress-track">
             <div 
@@ -542,6 +564,10 @@ export const ProfilePage = ({ user, onBack, onLogout, onUpdateUser, onUpgrade, c
               </div>
             </div>
           </div>
+        )}
+
+        {showCreditsHelp && (
+          <CreditsHelpPopup onClose={closeCreditsHelp} sheetRef={creditsHelpRef} t={t} />
         )}
 
         {/* Top Up Popup */}

@@ -128,7 +128,7 @@ export const press = {
         ["What it is", "An AI platform that creates complete videos from a prompt and edits users' own videos — scripts, AI voiceovers, AI images, licensed stock media, word-timed subtitles, headlines and translation"],
         ["Based in", "Oslo, Norway"],
         ["Launched", "2026"],
-        ["Pricing", "Free plan with 20 welcome credits; paid plans from $20/month"],
+        ["Pricing", "Free plan with 10 welcome credits; paid plans from $20/month"],
       ] } },
     ] },
     { h: "Brand use", body: [
@@ -235,7 +235,7 @@ export const guides = {
   sections: [
     { h: "1. Create your first video", body: [
       { ol: [
-        "Sign in — new accounts get 20 free credits.",
+        "Sign in — new accounts get 10 free credits.",
         "Type what the video is about, for example: \"create video story about the history of Paris in 40 seconds\".",
         "Pick a level: **Low** to save credits, **Default** for most videos, **High** for the best voice and visuals.",
         "Press send. You'll see progress while nind ai writes the script, records the voiceover, picks visuals and renders.",
@@ -285,7 +285,7 @@ export const blog = {
       "Today we're opening nind ai at nind.pro — a single place to create video content and edit video content with AI.",
       "Type an idea and get a complete, edited video: a script, a natural AI voiceover, licensed stock footage, AI-generated images where the story needs them, and word-timed subtitles with highlighted headlines. Already filmed something? Upload it and nind ai transcribes your speech, adds captions, headlines and b-roll, and can translate the whole thing with subtitles or AI dubbing.",
       "Three quality levels — Low, Default and High — let you choose between saving credits and maximum quality, and precise edits mean you can fix one line or one image without starting over.",
-      "Every new account starts with 20 free credits. [Try it now](/auth) and tell us what you think at support@nind.pro.",
+      "Every new account starts with 10 free credits. [Try it now](/auth) and tell us what you think at support@nind.pro.",
     ] },
     { h: "5 prompt tips for better AI videos", body: [
       { note: `${D} · Tips` },
@@ -307,8 +307,8 @@ export const faq = {
   intro: ["Quick answers about nind ai. Can't find yours? Write to support@nind.pro."],
   sections: [
     { h: "What is nind ai?", body: ["An AI platform that creates complete edited videos from a text prompt and edits your own videos — with scripts, AI voiceovers, AI images, licensed stock media, subtitles, headlines and translation."] },
-    { h: "How do credits work?", body: ["Each video or edit uses credits based on the processing it actually needs and the quality level you choose. New accounts get 20 free credits. A new video can be started with at least 10 credits and an edit with at least 3. Your balance is always shown in the app."] },
-    { h: "How much does it cost?", body: ["You can start free with 20 credits. Paid plans: Starter — 500 credits for $20/month ($192/year); Creator — 3,000 credits for $69/month, 6,000 for $119/month or 9,000 for $199/month (annual: $708, $1,188, $2,028). See [Pricing](/upgrade)."] },
+    { h: "How do credits work?", body: ["Each video or edit uses credits based on the processing it actually needs and the quality level you choose. New accounts get 10 free credits. A new video can be started with at least 10 credits and an edit with at least 3. Your balance is always shown in the app."] },
+    { h: "How much does it cost?", body: ["You can start free with 10 credits. Paid plans: Starter — 500 credits for $20/month ($192/year); Creator — 3,000 credits for $69/month, 6,000 for $119/month or 9,000 for $199/month (annual: $708, $1,188, $2,028). See [Pricing](/upgrade)."] },
     { h: "Do unused credits roll over?", body: ["Subscription credits refresh every billing month and unused ones expire at the start of the next month. Welcome and top-up credits don't expire while your account is active."] },
     { h: "Can I buy more credits?", body: ["Yes — subscribers can buy top-ups of 500 to 50,000 credits from their account page."] },
     { h: "How do I cancel?", body: ["Cancel anytime in your Whop account. You keep your plan until the end of the paid period, then your account returns to the Free plan. See the [Refund Policy](/refunds)."] },

@@ -143,4 +143,14 @@ export default {
   errInvalidPack: "Choose one of the credit packs.",
   errSignInAgain: "Please sign in again.",
   backToPlans: "Back to plans",
+  // Starter+ / watermark / credits help (t119)
+  starterPlusPlanName: "Starter+",
+  noWatermark: "No watermark",
+  creditsHelpAria: "How credits work",
+  creditsHelpTitle: "How credits work",
+  creditsHelp1: "Credits pay for everything you create. Each video or edit uses credits based on the processing it needs and the quality level you choose.",
+  creditsHelp2: "With a subscription, your plan's credits are added to your balance every month for as long as the subscription is active. Each monthly refill restores your plan's credits; unused plan credits don't carry over to the next month.",
+  creditsHelp3: "Need more before the next refill? You can top up credits on this page, but only while you have an active subscription. Topped-up credits don't expire.",
+  creditsHelp4: "New accounts get 10 free welcome credits once.",
+  gotIt: "Got it",
 };

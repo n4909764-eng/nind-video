@@ -17,7 +17,7 @@ import bcrypt from 'bcryptjs';
 
 type AnyDb = any;
 interface IntroCtl { get: () => any; set: (patch: { enabled?: unknown; limit?: unknown }) => any }
-interface Deps { getDb: () => AnyDb; saveDb: () => void; distDir: string; plans: any[]; topups: any[]; intro?: IntroCtl }
+interface Deps { getDb: () => AnyDb; saveDb: () => void; distDir: string; plans: any[]; topups: any[]; intro?: IntroCtl; openrouterUsage?: () => Promise<any> }
 
 const DAY = 86400000;
 const BOT_UA = /bot|crawl|spider|slurp|preview|facebookexternalhit|embedly|curl|wget|python|java\/|go-http|headless|lighthouse|pingdom|uptime|monitor/i;
@@ -258,6 +258,7 @@ function finance(db: AnyDb, period: string, tz: number, plans: any[], topups: an
     subscribers: subs.length,
     arppu: subs.length ? Math.round((mrr / subs.length) * 100) / 100 : 0,
     paying_customers: new Set(pays.map((p) => p.user_id)).size,
+    profit: (() => { const api = apiCostEntries(db); return { period: profit(pays, api, b.start, b.end), all_time: profit(pays, api, 0, Date.now() + DAY), rates: { fee_pct: EST_FEE_PCT * 100, fee_fixed: EST_FEE_FIXED, affiliate_pct: AFFILIATE_PCT * 100 } }; })(),
     payments: inP.slice(0, 200).map((p) => {
       const plan = plans.find((x) => x.key === p.plan_key);
       return {
@@ -265,6 +266,51 @@ function finance(db: AnyDb, period: string, tz: number, plans: any[], topups: an
         what: p.kind === 'topup' ? `${p.credits} credits` : plan ? `${plan.tier === 'starter' ? 'Starter' : `Creator ${plan.credits}`} · ${plan.cycle === 'annual' ? 'yearly' : 'monthly'}${p.promo ? ' · intro' : ''}` : 'Subscription',
       };
     }),
+  };
+}
+
+// ---------------------------------------------------------------- profit (fees, affiliate, API cost)
+// Whop fees: actual fee lines per payment once synced from Whop; otherwise an estimate at the account's base
+// card rate (2.7% + $0.30, from Whop "Retrieve account fees"). Affiliate: actual lines; unsynced payments that
+// came through an affiliate are estimated at the program's commission (30%). API cost: OpenRouter cost we record
+// per finished job/edit (usage.cost of every response).
+const EST_FEE_PCT = Number(process.env.ADMIN_EST_WHOP_FEE_PCT || 2.7) / 100;
+const EST_FEE_FIXED = Number(process.env.ADMIN_EST_WHOP_FEE_FIXED || 0.3);
+const AFFILIATE_PCT = Number(process.env.ADMIN_AFFILIATE_PCT || 30) / 100;
+const r2 = (n: number) => Math.round(n * 100) / 100;
+
+function apiCostEntries(db: AnyDb): { t: number; usd: number }[] {
+  const log: any[] = db.api_cost_log || [];
+  const logged: Record<string, number> = {};
+  const out: { t: number; usd: number }[] = [];
+  for (const e of log) { const t = ms(e.at); if (!Number.isFinite(t)) continue; out.push({ t, usd: Number(e.usd) || 0 }); logged[e.project_id] = (logged[e.project_id] || 0) + (Number(e.usd) || 0); }
+  // jobs finished before the log existed: their total, dated by the project's last completion
+  for (const p of Object.values<any>(db.projects || {})) {
+    const rest = (Number(p.cost_usd) || 0) - (logged[p.id] || 0);
+    if (rest <= 1e-6) continue;
+    const t = ms(p.completed_at || p.updated_at || p.created_at);
+    if (Number.isFinite(t)) out.push({ t, usd: rest });
+  }
+  return out;
+}
+
+function profit(pays: any[], api: { t: number; usd: number }[], from: number, to: number) {
+  const inP = pays.filter((p) => ms(p.created_at) >= from && ms(p.created_at) < to);
+  let revenue = 0, feeAct = 0, feeEst = 0, affAct = 0, affEst = 0, other = 0, synced = 0;
+  for (const p of inP) {
+    const amt = Number(p.amount_usd) || 0;
+    revenue += amt;
+    if (p.fees) { synced++; feeAct += p.fees.whop || 0; affAct += p.fees.affiliate || 0; other += p.fees.other || 0; }
+    else if (amt > 0) { feeEst += amt * EST_FEE_PCT + EST_FEE_FIXED; if (p.referred) affEst += amt * AFFILIATE_PCT; }
+  }
+  const apiCost = api.filter((e) => e.t >= from && e.t < to).reduce((a, e) => a + e.usd, 0);
+  const fees = feeAct + feeEst, aff = affAct + affEst;
+  return {
+    revenue: r2(revenue), payments: inP.length, synced,
+    whop_fees: r2(fees), whop_fees_actual: r2(feeAct), whop_fees_estimated: r2(feeEst),
+    affiliate: r2(aff), affiliate_actual: r2(affAct), affiliate_estimated: r2(affEst),
+    other: r2(other), api_cost: r2(apiCost),
+    net: r2(revenue - fees - aff - other - apiCost),
   };
 }
 
@@ -316,7 +362,7 @@ export function mountAdmin(app: Express, d: Deps) {
   const indexFile = path.join(d.distDir, 'index.html');
   const assets = express.static(path.join(d.distDir, 'assets'), { index: false, fallthrough: true, dotfiles: 'deny', maxAge: 0 });
 
-  app.use((req: Request, res: Response, next: NextFunction) => {
+  app.use(async (req: Request, res: Response, next: NextFunction) => {
     const url = req.originalUrl.split('?')[0];
     if (url !== BASE && !url.startsWith(BASE + '/')) return next(); // case-sensitive exact prefix
     const sub = url.slice(BASE.length) || '';
@@ -385,7 +431,11 @@ export function mountAdmin(app: Express, d: Deps) {
       if (req.method === 'POST' && sub === '/api/logout') { sessions.delete(s.key); res.clearCookie(COOKIE, { path: BASE, httpOnly: true, secure: true, sameSite: 'strict' }); return res.json({ ok: true }); }
       if (req.method === 'GET' && sub === '/api/overview') return res.json(overview(db, period, tz));
       if (req.method === 'GET' && sub === '/api/users') return res.json({ users: userList(db, d.plans, d.topups) });
-      if (req.method === 'GET' && sub === '/api/finance') return res.json(finance(db, period, tz, d.plans, d.topups));
+      if (req.method === 'GET' && sub === '/api/finance') {
+        const f: any = finance(db, period, tz, d.plans, d.topups);
+        f.openrouter = d.openrouterUsage ? await d.openrouterUsage().catch(() => null) : null;
+        return res.json(f);
+      }
       // Starter intro price ($12.99 first month): on/off + limit. POST goes through the CSRF check above.
       if (d.intro && req.method === 'GET' && sub === '/api/intro') return res.json(d.intro.get());
       if (d.intro && req.method === 'POST' && sub === '/api/intro') {

@@ -20,13 +20,13 @@ export const FAQ_CATEGORIES = [
         id: "get-started",
         question: "How do I get started?",
         answer:
-          "Create an account, then use the editor on the home screen. Describe the video you want (for example “create a video story about…” or “create a promo video about…”), optionally attach images or footage, choose a quality level, and send. New accounts receive 20 welcome credits, which is enough to make a first video.",
+          "Create an account, then use the editor on the home screen. Describe the video you want (for example “create a video story about…” or “create a promo video about…”), optionally attach images or footage, choose a quality level, and send. New accounts receive 10 welcome credits, which is enough to make a first video.",
       },
       {
         id: "without-subscription",
         question: "Can I use nind ai without a subscription?",
         answer:
-          "Yes. You can sign up and start with 20 free welcome credits. A new video needs at least 10 credits, and an edit needs at least 3. When you want more credits, you can subscribe to a plan. Top-ups are available only if you already have an active subscription.",
+          "Yes. You can sign up and start with 10 free welcome credits. A new video needs at least 10 credits, and an edit needs at least 3. When you want more credits, you can subscribe to a plan. Top-ups are available only if you already have an active subscription.",
       },
       {
         id: "what-to-write",
@@ -188,7 +188,7 @@ export const FAQ_CATEGORIES = [
         id: "welcome-and-minimums",
         question: "How many credits do I get, and how many do I need to start?",
         answer:
-          "New accounts receive **20 welcome credits**, once per person. You need at least **10 credits** to start a new video and at least **3 credits** to start an edit. A job never spends more credits than you currently have available.",
+          "New accounts receive **10 welcome credits**, once per person. You need at least **10 credits** to start a new video and at least **3 credits** to start an edit. A job never spends more credits than you currently have available.",
       },
       {
         id: "how-many-videos",

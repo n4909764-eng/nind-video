@@ -14,6 +14,7 @@ import { planCreation, estimateCreation, runLongVideoPipeline, decideSourceLayou
 import { probeVideo } from './smartReframe';
 import { moderatePrompt, moderateMedia, recordViolation, restriction, POLICY_MSG, FILE_POLICY_MSG, Violation } from './moderation';
 import { CaptionStyle } from './captionStyle';
+import { burnWatermark } from './watermark';
 import { mountAdmin, visitorTracker } from './admin';
 import { startGoogleAuth, handleGoogleCallback, consumeGoogleTicket, authOrigin, mergeGoogleProfile, GoogleProfile } from './googleAuth';
 
@@ -82,6 +83,8 @@ interface Project {
   format_reason?: string;
   duration?: number;
   chapters?: { title: string; start: number }[];
+  watermarked?: boolean;       // delivered MP4 carries the moving nind watermark
+  clean_video?: string;        // un-watermarked master, kept in work_<id>/ (never served directly)
   description?: string;
 }
 
@@ -115,6 +118,7 @@ interface User {
   cancel_at_period_end?: boolean;
   ever_subscribed?: boolean;      // had any paid subscription (not eligible for the Starter intro price)
   starter_promo_used?: boolean;
+  intro_period?: boolean;      // current paid period is the $12.99 intro month (watermark stays on)
   // content moderation (see moderation.ts)
   mod_violations?: Violation[];
   mod_blocked_until?: string;
@@ -137,12 +141,18 @@ interface Database {
   support_requests?: SupportRequest[];
   sessions?: Record<string, SessionRec>;     // sha256(token) -> session
   // Admin stats (first-party only, no third-party analytics)
+  api_cost_log?: { at: string; usd: number; project_id: string; user_id?: string }[]; // OpenRouter cost per finished job / edit
   payments_log?: PaymentRec[];               // every paid Whop event with its amount and time
   visitors?: Record<string, { f: number; l: number; u?: string }>; // anonymous visitor id -> first/last seen (ms), linked user
   activity_days?: Record<string, number>;    // 'YYYY-MM-DD' (UTC) -> unique active visitors that day
 }
 
-interface PaymentRec { id: string; user_id: string; kind: 'subscription' | 'topup'; plan_key?: string; credits: number; amount_usd: number; promo?: boolean; created_at: string }
+interface PaymentRec {
+  id: string; user_id: string; kind: 'subscription' | 'topup'; plan_key?: string; credits: number; amount_usd: number; promo?: boolean; created_at: string;
+  referred?: boolean;                                                   // webhook showed an affiliate on the payment
+  fees?: { whop: number; affiliate: number; other: number; at: string }; // actual fee lines from Whop (GET /payments/{id}/fees)
+  fee_tries?: number;
+}
 
 /** Payment amount in USD from a Whop payment object (falls back to our list price). */
 function paidAmount(d: any, fallback: number): number {
@@ -156,6 +166,61 @@ function logPayment(rec: PaymentRec) {
   if (!db.payments_log) db.payments_log = [];
   if (rec.id && db.payments_log.some((p) => p.id === rec.id)) return;
   db.payments_log.push(rec);
+  setTimeout(() => { syncPaymentFees().catch(() => {}); }, 90_000).unref?.();
+}
+const hasAffiliate = (d: any) => !!(d?.affiliate || d?.affiliate_id || d?.affiliate_user_id || d?.referrer || d?.membership?.affiliate);
+
+/**
+ * Admin finance: pulls each logged Whop payment's real fee lines (Whop fee + processing, affiliate commission,
+ * taxes/other) once. Read-only Whop API call, free. Payments without lines yet are retried with backoff.
+ */
+let feeSyncRunning = false;
+async function syncPaymentFees() {
+  const key = process.env.WHOP_API_KEY;
+  if (!key || feeSyncRunning) return;
+  feeSyncRunning = true;
+  try {
+    const todo = (db.payments_log || []).filter((p) => !p.fees && /^pay_/.test(p.id) && (p.fee_tries || 0) < 12).slice(0, 25);
+    let changed = false;
+    for (const p of todo) {
+      try {
+        const r = await fetch(`https://api.whop.com/api/v1/payments/${encodeURIComponent(p.id)}/fees`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(10_000) });
+        const j: any = r.ok ? await r.json() : null;
+        const lines: any[] = Array.isArray(j?.data) ? j.data : [];
+        if (!lines.length) { p.fee_tries = (p.fee_tries || 0) + 1; changed = true; continue; }
+        const f = { whop: 0, affiliate: 0, other: 0 };
+        for (const l of lines) {
+          const v = Math.abs(Number(l?.settlement_amount?.amount ?? l?.amount?.amount ?? l?.amount ?? 0)) || 0;
+          if (l?.type === 'affiliate_program_fee' || /affiliate/.test(String(l?.origin || ''))) f.affiliate += v;
+          else if (l?.type === 'whop_fee' || l?.type === 'processing_fee') f.whop += v;
+          else f.other += v;
+        }
+        const r2 = (n: number) => Math.round(n * 100) / 100;
+        p.fees = { whop: r2(f.whop), affiliate: r2(f.affiliate), other: r2(f.other), at: new Date().toISOString() };
+        changed = true;
+      } catch { p.fee_tries = (p.fee_tries || 0) + 1; changed = true; }
+    }
+    if (changed) saveDb();
+  } finally { feeSyncRunning = false; }
+}
+setInterval(() => { syncPaymentFees().catch(() => {}); }, 30 * 60_000).unref?.();
+setTimeout(() => { syncPaymentFees().catch(() => {}); }, 60_000).unref?.();
+
+/** OpenRouter account spend (GET /api/v1/key, free; cached 5 min). Covers every call made with our key. */
+let orUsageCache: { at: number; v: any } | null = null;
+async function openrouterUsage() {
+  if (orUsageCache && Date.now() - orUsageCache.at < 5 * 60_000) return orUsageCache.v;
+  const key = process.env.OPENROUTER_API_KEY;
+  let v: any = null;
+  if (key) {
+    try {
+      const r = await fetch('https://openrouter.ai/api/v1/key', { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(8000) });
+      const d: any = r.ok ? (await r.json())?.data : null;
+      if (d) v = { total: Number(d.usage) || 0, day: d.usage_daily ?? null, week: d.usage_weekly ?? null, month: d.usage_monthly ?? null };
+    } catch { /* offline */ }
+  }
+  orUsageCache = { at: Date.now(), v };
+  return v;
 }
 
 interface SessionRec { user_id: string; created_at: string; expires_at: number }
@@ -302,6 +367,7 @@ mountAdmin(app, {
   distDir: path.resolve(__dirname, 'admin-dist'),
   plans: PLANS,
   topups: TOPUPS,
+  openrouterUsage,
   intro: {
     get: () => ({ ...starterPromoState(), price: STARTER_INTRO.price, regular: STARTER_INTRO.regular }),
     set: updateIntroSettings,
@@ -377,7 +443,7 @@ const clientIp = (req: Request) => String(req.ip || req.socket.remoteAddress || 
 const USD_PER_CREDIT = 0.01;
 const MIN_GENERATION_CREDITS = Number(process.env.MIN_GENERATION_CREDITS || 10); // must hold at least this to start
 const MIN_EDIT_CREDITS = Number(process.env.MIN_EDIT_CREDITS || 3);
-const DEFAULT_SIGNUP_CREDITS = Number(process.env.WELCOME_CREDITS || 20);
+const DEFAULT_SIGNUP_CREDITS = Number(process.env.WELCOME_CREDITS || 10);
 
 /** Creator plan (any credit size) with an active subscription: unlocks the High generation level. */
 function isCreator(user?: User): boolean {
@@ -385,6 +451,35 @@ function isCreator(user?: User): boolean {
   const active = user.subscription_status === 'active' || user.subscription_status === 'trialing';
   return active && (String(user.plan_key || '').startsWith('creator') || user.plan === 'pro' || user.plan === 'creator');
 }
+/** Free users and the $12.99 intro month get the moving watermark; any $20+ paid period removes it. */
+function needsWatermark(user?: User): boolean {
+  if (!user) return true;
+  const active = user.subscription_status === 'active' || user.subscription_status === 'trialing';
+  return !active || !!user.intro_period;
+}
+
+/** After an upgrade: swap the user's watermarked videos for their clean masters (new file name, so caches refresh). */
+function liftWatermarks(user: User) {
+  if (needsWatermark(user)) return 0;
+  let n = 0;
+  for (const p of Object.values(db.projects)) {
+    if (p.user_id !== user.user_id || !p.watermarked || !p.clean_video) continue;
+    const master = path.join(UPLOADS_DIR, `work_${path.basename(p.id)}`, path.basename(p.clean_video));
+    if (!fs.existsSync(master)) continue;
+    const name = `video_${path.basename(p.id)}_nw${Date.now()}.mp4`;
+    try {
+      fs.copyFileSync(master, path.join(UPLOADS_DIR, name));
+      const old = p.video_url && p.video_url.startsWith('/api/uploads/') ? path.join(UPLOADS_DIR, path.basename(p.video_url)) : '';
+      p.video_url = `/api/uploads/${name}`;
+      p.watermarked = false;
+      if (old && fs.existsSync(old)) fs.unlinkSync(old);
+      n++;
+    } catch (e: any) { console.warn('[watermark] lift failed', p.id, e?.message); }
+  }
+  if (n) console.log(`[watermark] removed from ${n} video(s) of ${user.user_id}`);
+  return n;
+}
+
 const HIGH_LOCKED_MSG = 'High generation mode is exclusive to Creator Plan';
 
 /** First-time buyer: never had a subscription and never used the intro price. */
@@ -489,6 +584,11 @@ function publicUser(user: User, extra: Record<string, unknown> = {}) {
 function chargeProject(project: Project, cost: CostTracker) {
   const credits = Math.ceil(Math.round(cost.usd * 1e6) / 1e6 / USD_PER_CREDIT);
   project.cost_usd = Math.round(((project.cost_usd || 0) + cost.usd) * 1e6) / 1e6;
+  if (cost.usd > 0) {
+    if (!db.api_cost_log) db.api_cost_log = [];
+    db.api_cost_log.push({ at: new Date().toISOString(), usd: Math.round(cost.usd * 1e6) / 1e6, project_id: project.id, user_id: project.user_id });
+    if (db.api_cost_log.length > 100_000) db.api_cost_log.splice(0, db.api_cost_log.length - 100_000);
+  }
   project.credits_charged = (project.credits_charged || 0) + credits;
   project.cost_breakdown = [...(project.cost_breakdown || []), ...cost.items];
   project.credits_reserved = 0;
@@ -651,6 +751,21 @@ async function processVideoGeneration(projectId: string, isModification = false,
       audioFile = result.audioFile;
     }
 
+    // Free users and the $12.99 intro month: burn the moving nind watermark into the delivered file.
+    // The clean master stays in work_<id>/ so an upgrade can swap it in later (liftWatermarks).
+    const owner = project.user_id ? db.users[project.user_id] : undefined;
+    if (needsWatermark(owner) && fs.existsSync(outVideo)) {
+      updateProgress(99, ru ? 'Финальная обработка…' : 'Finishing…');
+      const master = path.join(workDir, `clean_${finalVideoName}`);
+      fs.renameSync(outVideo, master);
+      try { await burnWatermark(master, outVideo); }
+      catch (e) { try { await burnWatermark(master, outVideo); } catch (e2) { try { fs.unlinkSync(outVideo); } catch (_) {} throw e2; } }
+      project.watermarked = true;
+      project.clean_video = path.basename(master);
+    } else {
+      project.watermarked = false;
+      project.clean_video = undefined;
+    }
     project.video_url = `/api/uploads/${finalVideoName}`;
     project.poster_url = `/api/uploads/${posterName}`;
     const voiceName = `voiceover_${projectId}.mp3`;
@@ -1449,7 +1564,7 @@ function processWhopEvent(evt: any): string {
       if (!db.whop_topups) db.whop_topups = {};
       const topKey = payId || `t_${Date.now()}`;
       db.whop_topups[topKey] = { user_id: user.user_id, credits: pack.credits, created_at: new Date().toISOString() };
-      logPayment({ id: topKey, user_id: user.user_id, kind: 'topup', credits: pack.credits, amount_usd: paidAmount(d, pack.price), created_at: new Date().toISOString() });
+      logPayment({ id: topKey, user_id: user.user_id, kind: 'topup', referred: hasAffiliate(d) || undefined, credits: pack.credits, amount_usd: paidAmount(d, pack.price), created_at: new Date().toISOString() });
       console.log(`[whop] top-up ${payId} -> ${user.user_id} +${pack.credits} credits`);
       return 'topup_granted';
     }
@@ -1461,6 +1576,7 @@ function processWhopEvent(evt: any): string {
     // Its later renewals ($20, same Whop price) are regular Starter payments.
     const promoUsed = isIntroVariant(pick.variant(d)) && !user.starter_promo_used;
     if (promoUsed) { user.starter_promo_used = true; db.starter_promo_count = (db.starter_promo_count || 0) + 1; }
+    user.intro_period = promoUsed; // the $12.99 month keeps the watermark; any later $20+ payment lifts it
     activateSubscription(user, plan, pick.membership(d));
     if (d.user_id || d.user?.id) user.whop_user_id = d.user_id || d.user?.id;
     grantSubscriptionPeriod(user, plan);
@@ -1468,7 +1584,8 @@ function processWhopEvent(evt: any): string {
     user.next_credit_at = plan.cycle === 'annual' ? new Date(now + 30 * DAY).toISOString() : undefined;
     user.period_end = new Date(now + (plan.cycle === 'annual' ? 365 : 30) * DAY).toISOString();
     if (payId) db.whop_payments![payId] = user.user_id;
-    logPayment({ id: payId || `s_${Date.now()}`, user_id: user.user_id, kind: 'subscription', plan_key: plan.key, credits: plan.credits, amount_usd: paidAmount(d, promoUsed ? STARTER_INTRO.price : plan.price), promo: promoUsed || undefined, created_at: new Date().toISOString() });
+    liftWatermarks(user);
+    logPayment({ id: payId || `s_${Date.now()}`, user_id: user.user_id, kind: 'subscription', referred: hasAffiliate(d) || undefined, plan_key: plan.key, credits: plan.credits, amount_usd: paidAmount(d, promoUsed ? STARTER_INTRO.price : plan.price), promo: promoUsed || undefined, created_at: new Date().toISOString() });
     console.log(`[whop] ${payId} -> ${user.user_id} ${plan.key} (+${plan.credits} credits, reason ${d.billing_reason || '-'})`);
     return 'granted';
   }
@@ -1559,7 +1676,7 @@ app.post('/api/subscription/checkout', async (req: Request, res: Response) => {
   const sessionId = `chk_${crypto.randomBytes(8).toString('hex')}`;
   try {
     // Decided at request time: intro price only while the admin offer is live and this user never used it.
-    const intro = plan.key === STARTER_INTRO.planKey && starterPromoEligible(user) && starterPromoState().active;
+    const intro = plan.key === STARTER_INTRO.planKey && req.body?.intro !== false && starterPromoEligible(user) && starterPromoState().active;
     const co = await createCheckout(plan, user.user_id, `${publicUrl(req)}/subscription/success?session_id=${sessionId}`, intro);
     db.whop_checkouts![sessionId] = { user_id: user.user_id, plan_key: plan.key, created_at: new Date().toISOString() };
     saveDb();

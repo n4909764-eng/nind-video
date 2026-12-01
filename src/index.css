@@ -8518,6 +8518,16 @@ body {
   max-width: 1100px;
 }
 
+/* Starter $12.99 / Starter+ / Creator */
+.upgrade-pricing-cards.three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+  max-width: 1180px;
+}
+@media (max-width: 1060px) {
+  .upgrade-pricing-cards.three { grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+}
+
 /* FAQ Section */
 .upgrade-faq-section {
   max-width: 800px;
@@ -10253,3 +10263,18 @@ body {
   transform: translateY(-55%);
 }
 .level-popover .level-label.locked:hover { background: transparent; color: rgba(255, 255, 255, 0.5); }
+
+/* ===== Credits help (question mark on the Account balance card) ===== */
+.credits-help-btn {
+  margin-left: auto; width: 30px; height: 30px; flex: 0 0 30px; border-radius: 9999px; border: 0; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center; background: rgba(255, 255, 255, 0.08); color: rgba(255, 255, 255, 0.75);
+  cursor: pointer; transition: background .15s ease, color .15s ease, transform .15s ease;
+}
+.credits-help-btn svg { width: 18px; height: 18px; }
+.credits-help-btn:hover { background: rgba(255, 255, 255, 0.14); color: #fff; }
+.credits-help-btn:active { transform: scale(0.95); }
+.credits-topup-btn + .credits-help-btn { margin-left: 8px; }
+.credits-help-list { list-style: none; margin: 6px 0 24px; padding: 0; display: flex; flex-direction: column; gap: 14px; }
+.credits-help-list li { display: flex; gap: 12px; align-items: flex-start; font-size: 15px; line-height: 1.45; color: #D1D1D6; }
+.credits-help-dot { flex: 0 0 6px; width: 6px; height: 6px; margin-top: 8px; border-radius: 50%; background: #fff; opacity: .9; }
+.credits-help-ok { width: 100%; flex: none; }

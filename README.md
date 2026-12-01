@@ -25,7 +25,7 @@ ffmpeg/ffprobe must be on PATH.
 
 ## Credits
 
-$0.01 of real API cost = 1 credit, charged after the job; each job has a spending budget = the user's available balance (capped per level), so a welcome user with 20 credits can always finish a video (fewer AI images when the balance is low).
+$0.01 of real API cost = 1 credit, charged after the job; each job has a spending budget = the user's available balance (capped per level), so a welcome user with 10 credits can always finish a video (fewer AI images when the balance is low).
 
 ## Environment
 
@@ -36,7 +36,7 @@ $0.01 of real API cost = 1 credit, charged after the job; each job has a spendin
 | `PEXELS_API_KEY`, `PIXABAY_API_KEY` | – | optional stock sources (Wikimedia + Openverse need no key) |
 | `SCRIPT_MODEL` / `TTS_MODEL` / `TTS_MODEL_HIGH` / `IMAGE_MODEL` / `IMAGE_MODEL_LOW` / `OVERLAY_IMAGE_MODEL` / `VISION_MODEL` | gpt-4o-mini / gpt-audio-mini / gpt-audio / gemini-3.1-flash-image / gemini-2.5-flash-image / gemini-2.5-flash-image / gemini-2.5-flash-lite | |
 | `WHISPER_MODEL` | `base` | |
-| `WELCOME_CREDITS` | 20 | |
+| `WELCOME_CREDITS` | 10 | |
 | `MIN_GENERATION_CREDITS` / `MIN_EDIT_CREDITS` | 10 / 3 | |
 | `WHOP_API_KEY` | – | Whop company API key (checkout links with the user id in metadata) |
 | `WHOP_WEBHOOK_SECRET` | – | signing secret (`ws_…`) of the Whop webhook |
@@ -101,3 +101,19 @@ Register after deploy: Whop dashboard → Developer → Webhooks → URL `https:
 - Admin panel > Finance > "Starter intro price": Live / Off / Limit reached, used N / limit, editable limit,
   "Back to $20" and "Turn on $12.99". Stored in `db.json` (`intro_settings`).
 - Public `GET /api/subscription/offer` returns only `introActive` (+ the signed-in user's eligibility), no counts.
+
+### Watermark (free + $12.99 intro month)
+
+- `watermark.ts` burns the nind logo into the delivered MP4 for users without an active paid period and for the
+  $12.99 intro month: 6 s per position, top-right -> middle-left -> bottom-right, repeating; blur+fade in/out.
+- Frames: `assets/watermark/` (built by `tools/make-watermark.py`). The clean master is kept in `uploads/work_<id>/`
+  (never served); the first $20+ payment swaps every watermarked video of that user for its clean master.
+
+### Admin finance: profit
+
+- Finance > Profit: revenue, Whop fees, affiliate commission, taxes/other Whop deductions, API cost, net profit.
+- Fees/affiliate: actual fee lines per payment (`GET /payments/{id}/fees`, synced in the background); before a payment
+  is synced: estimate `ADMIN_EST_WHOP_FEE_PCT` (2.7) % + `ADMIN_EST_WHOP_FEE_FIXED` ($0.30), affiliate `ADMIN_AFFILIATE_PCT` (30) % of referred sales.
+- API cost: OpenRouter `usage.cost` recorded per finished job/edit (`api_cost_log`); the panel also shows the key's
+  total OpenRouter spend (`GET /api/v1/key`) as a cross-check.
+
