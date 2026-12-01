@@ -432,8 +432,6 @@ const UpgradePage = () => {
             </div>
           </div>
           {promo && <p className="pricing-promo-note">{t("promoNote", { price: plan.monthlyPrice })}</p>}
-          {/* Annual plans are charged once a year on Whop: say so, so the checkout total is no surprise. */}
-          {!isMonthly && <p className="pricing-promo-note pricing-billed-note" data-testid={`billed-yearly-${planKey}`}>{t("billedYearly", { price: (price * 12).toLocaleString("en-US") })}</p>}
 
           {/* Credits Box — on Creator, the whole credits pill opens the amount menu */}
           <div className={`pricing-credits-box${plan.hasCreditsDropdown ? " has-dropdown" : ""}`}>

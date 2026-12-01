@@ -69,7 +69,6 @@ export default {
   progEditingN: "Montage {d}/{t}",
   progSubsEffects: "Ajout des sous-titres et des effets…",
   promoNote: "Premier mois pour les nouveaux abonnés, puis ${price}/mois",
-  billedYearly: "Facturé annuellement : ${price}",
   whatUsersSay: "Ce qu’en disent les utilisateurs",
   savedHours: "{hours} heures",
   savedWithNind: "Économisées avec nind ai",

@@ -69,7 +69,6 @@ export default {
   progEditingN: "Edição {d}/{t}",
   progSubsEffects: "Adicionando legendas e efeitos…",
   promoNote: "Primeiro mês para novos assinantes, depois ${price}/mês",
-  billedYearly: "Cobrado anualmente: ${price}",
   whatUsersSay: "O que dizem os usuários",
   savedHours: "{hours} horas",
   savedWithNind: "Economizadas com o nind ai",
