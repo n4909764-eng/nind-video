@@ -117,3 +117,41 @@ Register after deploy: Whop dashboard → Developer → Webhooks → URL `https:
 - API cost: OpenRouter `usage.cost` recorded per finished job/edit (`api_cost_log`); the panel also shows the key's
   total OpenRouter spend (`GET /api/v1/key`) as a cross-check.
 
+
+## Deploy (production)
+
+Needs: Node 20+ (tested on 24), ffmpeg/ffprobe on PATH, Python 3.10+ for the media helpers, ~4 GB RAM per concurrent render (`MAX_CONCURRENT_JOBS`).
+
+```bash
+npm ci
+python3 -m venv pyenv && pyenv/bin/pip install -r tools/requirements.txt   # MEDIA_PYTHON=pyenv/bin/python
+cp .env.example .env    # fill OPENROUTER_API_KEY, WHOP_*, GOOGLE_*, SMTP_*, PUBLIC_URL=https://your.domain
+npm run admin:setup     # ADMIN_PATH / password hash / TOTP (credentials go to ../secrets/, chmod 600)
+npm run build           # dist/ (site) + admin-dist/ (hidden admin)
+npm start               # NODE_ENV=production tsx server.ts, listens on PORT
+```
+
+On start the log must show `✅ media helpers OK` and no `⚠️` lines (SMTP, PUBLIC_URL, WHOP_WEBHOOK_SECRET, GOOGLE_CLIENT_ID). `GET /api/health` returns `{"ok":true}` for uptime checks.
+
+Reverse proxy (TLS) in front, on the same host, e.g. nginx:
+
+```nginx
+server {
+  listen 443 ssl http2;
+  server_name nind.pro;
+  client_max_body_size 510m;          # uploads up to 500 MB
+  proxy_read_timeout 300s;
+  location / {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+  }
+}
+```
+
+The app trusts `X-Forwarded-*` only from loopback/private proxies by default (`TRUST_PROXY` to change), so bind the app to localhost or firewall the port. Behind Cloudflare set `TRUST_PROXY` to the hop count.
+
+Run it under systemd (`Restart=always`, `WorkingDirectory=` this folder, `EnvironmentFile=.env`) or pm2. Whop webhook: `https://<domain>/api/webhooks/whop` (events `payment.succeeded`, `membership.*`), secret in `WHOP_WEBHOOK_SECRET`.
+
+Data lives in `data/db.json` (single JSON file, atomic writes, daily snapshots in `data/backups/`, 14 kept) and `uploads/`. Back both up off the machine. Run one server process only (the JSON database is not multi-process safe).

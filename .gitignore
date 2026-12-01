@@ -11,3 +11,12 @@ coverage/
 uploads/work_*/
 test-output/
 models/
+# runtime data and local environments (never commit)
+pyenv/
+.venv/
+data/backups/
+data/*.corrupt-*
+data/*.tmp-*
+uploads/*
+!uploads/.gitkeep
+shots/

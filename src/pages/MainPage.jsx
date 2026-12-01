@@ -2373,7 +2373,7 @@ export const MainPage = () => {
               fully edited
             </span> videos
           </h2>
-          <p className="cta-subtitle">Turn any prompt into a polished edited video — AI does the rest.</p>
+          <p className="cta-subtitle">Turn any prompt into a polished edited video. AI does the rest.</p>
           <button className="cta-get-started-btn" onClick={() => navigate('/auth')} data-testid="cta-get-started-btn">Get started</button>
         </div>
         

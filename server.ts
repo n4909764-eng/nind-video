@@ -276,6 +276,21 @@ if (fs.existsSync(DB_FILE)) {
   }
 }
 
+/** Daily snapshot of db.json in data/backups/ (14 kept). Copy that folder off the server too. */
+function backupDb() {
+  try {
+    if (!fs.existsSync(DB_FILE)) return;
+    const dir = path.join(path.dirname(DB_FILE), 'backups');
+    fs.mkdirSync(dir, { recursive: true });
+    const out = path.join(dir, `db-${new Date().toISOString().slice(0, 10)}.json`);
+    if (!fs.existsSync(out)) fs.copyFileSync(DB_FILE, out);
+    const old = fs.readdirSync(dir).filter((f) => /^db-\d{4}-\d{2}-\d{2}\.json$/.test(f)).sort().slice(0, -14);
+    for (const f of old) fs.unlinkSync(path.join(dir, f));
+  } catch (e: any) { console.error('[backup] db backup failed:', e?.message); }
+}
+setTimeout(backupDb, 30_000).unref?.();
+setInterval(backupDb, 6 * 3600_000).unref?.();
+
 /** Atomic write: a crash mid-write never leaves a half-written db.json. */
 function saveDb() {
   try {
@@ -293,7 +308,7 @@ const storage = multer.diskStorage({
     cb(null, UPLOADS_DIR);
   },
   filename: (_req, file, cb) => {
-    const ext = (path.extname(file.originalname || '').toLowerCase().replace(/[^a-z0-9.]/g, '') || '.bin').slice(0, 8);
+    const ext = file.fieldname === 'chunk' ? '.part' : (path.extname(file.originalname || '').toLowerCase().replace(/[^a-z0-9.]/g, '') || '.bin').slice(0, 8);
     const unique = `${Date.now()}_${crypto.randomBytes(6).toString('hex')}${ext}`;
     cb(null, unique);
   },
@@ -347,7 +362,14 @@ app.post('/api/webhooks/whop', express.raw({ type: '*/*', limit: '2mb' }), (req:
 
 // Middleware
 app.disable('x-powered-by');
-if (process.env.TRUST_PROXY !== '0') app.set('trust proxy', 1); // behind nginx/caddy: real client IP + https
+// Behind nginx/caddy on the same host or a private network: real client IP + https from X-Forwarded-*.
+// Default trusts only loopback/private proxies, so a directly exposed server can't be fooled by a forged
+// X-Forwarded-For (which would let clients dodge the per-IP rate limits). TRUST_PROXY=0 disables, a number
+// (hops) or a list of addresses/subnets overrides.
+{
+  const tp = (process.env.TRUST_PROXY ?? '').trim();
+  if (tp !== '0') app.set('trust proxy', tp === '' ? 'loopback, linklocal, uniquelocal' : /^\d+$/.test(tp) ? Number(tp) : tp);
+}
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
@@ -384,7 +406,15 @@ setTimeout(async () => {
 }, 1000).unref?.();
 
 // Static uploads serving (work_* folders hold intermediates/state of jobs and are not public)
-const blockWorkDirs = (req: Request, res: Response, next: any) => (/^\/work_/.test(req.path) ? res.status(404).end() : next());
+// Only flat, public files of uploads/ are served: work_* folders (clean masters, intermediates) never,
+// whatever the encoding or case (%77ork_, Work_, x/..%2fwork_ ...).
+const blockWorkDirs = (req: Request, res: Response, next: any) => {
+  let p = '';
+  try { p = decodeURIComponent(req.path); } catch { return res.status(404).end(); }
+  const name = p.replace(/^\/+/, '');
+  if (!name || /[\/\\]/.test(name) || name.includes('..') || /^work_/i.test(name) || name.startsWith('.')) return res.status(404).end();
+  next();
+};
 app.use('/api/uploads', blockWorkDirs, express.static(UPLOADS_DIR, { dotfiles: 'deny', index: false }));
 app.use('/uploads', blockWorkDirs, express.static(UPLOADS_DIR, { dotfiles: 'deny', index: false }));
 app.use('/assets', express.static(path.resolve(__dirname, 'public/assets')));
@@ -809,6 +839,7 @@ async function processVideoGeneration(projectId: string, isModification = false,
 // ======================= API ROUTES =======================
 
 // Base Health Check
+app.get('/api/health', (_req: Request, res: Response) => { res.setHeader('Cache-Control', 'no-store'); res.json({ ok: true }); });
 app.get('/api', (_req: Request, res: Response) => {
   res.json({ message: 'nind ai API', status: 'ok' });
 });
@@ -1453,6 +1484,10 @@ app.post('/api/upload/complete', (req: Request, res: Response) => {
   const uploadId = (req.query.upload_id as string) || req.body.upload_id;
   const session = db.chunk_uploads[uploadId] as any;
   if (!session || session.user_id !== user.user_id) return res.status(404).json({ error: 'Upload session not found' });
+  for (let i = 0; i < session.total_chunks; i++) {
+    const c = session.chunks[i];
+    if (!c || !fs.existsSync(c)) return res.status(400).json({ error: 'missing_chunks', message: 'The upload is incomplete. Please try again.' });
+  }
   const finalName = `${Date.now()}_${crypto.randomBytes(4).toString('hex')}_${path.basename(session.filename)}`;
   const finalPath = path.join(UPLOADS_DIR, finalName);
   const writeStream = fs.createWriteStream(finalPath);
@@ -1909,8 +1944,20 @@ function startupChecks() {
 // ======================= FRONTEND SERVING =======================
 async function startServer() {
   startupChecks();
+  // Unknown API routes answer JSON 404 (not the SPA page); errors never leak stack traces.
+  app.all('/api/*', (_req, res) => res.status(404).json({ error: 'not_found' }));
+  app.use((err: any, _req: Request, res: Response, next: any) => {
+    if (res.headersSent) return next(err);
+    const msg = String(err?.message || '');
+    if (err?.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: 'file_too_large', message: 'The file is too large (max 500 MB).' });
+    if (msg === 'unsupported_file_type') return res.status(415).json({ error: 'unsupported_file_type', message: 'Please upload a video, image or audio file.' });
+    if (err?.type === 'entity.too.large') return res.status(413).json({ error: 'payload_too_large' });
+    if (err?.type === 'entity.parse.failed' || err instanceof SyntaxError) return res.status(400).json({ error: 'invalid_json' });
+    console.error('[http] unhandled error:', msg);
+    res.status(500).json({ error: 'server_error', message: 'Something went wrong. Please try again.' });
+  });
   if (process.env.NODE_ENV === 'production' && fs.existsSync(path.resolve(__dirname, 'dist'))) {
-    app.use(express.static(path.resolve(__dirname, 'dist')));
+    app.use(express.static(path.resolve(__dirname, 'dist'), { index: false }));
     app.get('*', (_req, res) => {
       res.sendFile(path.resolve(__dirname, 'dist/index.html'));
     });
