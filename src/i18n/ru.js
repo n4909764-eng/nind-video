@@ -84,6 +84,7 @@ export default {
   progEditingN: "Монтаж {d}/{t}",
   progSubsEffects: "Добавляем субтитры и эффекты…",
   promoNote: "Первый месяц для новых подписчиков, затем ${price}/месяц",
+  billedYearly: "Оплата раз в год: ${price}",
   whatUsersSay: "Отзывы пользователей",
   savedHours: "{hours} часов",
   savedWithNind: "Сэкономлено с nind ai",

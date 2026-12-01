@@ -69,6 +69,7 @@ export default {
   progEditingN: "Schnitt {d}/{t}",
   progSubsEffects: "Untertitel und Effekte werden hinzugefügt…",
   promoNote: "Erster Monat für Neuabonnenten, danach ${price}/Monat",
+  billedYearly: "Jährliche Abrechnung: ${price}",
   whatUsersSay: "Was Nutzer sagen",
   savedHours: "{hours} Stunden",
   savedWithNind: "Gespart mit nind ai",

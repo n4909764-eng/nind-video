@@ -75,6 +75,7 @@ export default {
   progSubsEffects: "Adding subtitles and effects…",
   // Upgrade
   promoNote: "First month for new subscribers, then ${price}/month",
+  billedYearly: "Billed yearly: ${price}",
   whatUsersSay: "What Users Say",
   savedHours: "{hours} Hours",
   savedWithNind: "Saved with nind ai",
