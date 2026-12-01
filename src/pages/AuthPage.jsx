@@ -4,7 +4,7 @@ import { ArrowLeft, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import axios from "axios";
 import { setSessionToken } from "../lib/session";
-import { tr } from "../utils/translations";
+import { useAppLanguage } from "../utils/translations";
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 const API = `${BACKEND_URL}/api`;
@@ -27,6 +27,7 @@ const EnvelopeIcon = ({ className }) => (
 );
 
 const AuthPage = () => {
+  const { t } = useAppLanguage();
   const navigate = useNavigate();
 
   // Views: 'initial', 'email', 'otp'
@@ -86,7 +87,7 @@ const AuthPage = () => {
     if (e) e.preventDefault();
     const cleanEmail = email.trim();
     if (!isValidEmail(cleanEmail)) {
-      toast.error('Please enter a valid email address');
+      toast.error(t('authInvalidEmail'));
       return;
     }
 
@@ -109,7 +110,7 @@ const AuthPage = () => {
       setView('otp');
     } catch (err) {
       console.error('Send code error:', err);
-      toast.error(err.response?.data?.error || 'Could not send the confirmation code. Please try again.');
+      toast.error(err.response?.data?.error || t('authSendFailed'));
     } finally {
       setIsLoading(false);
     }
@@ -119,7 +120,7 @@ const AuthPage = () => {
   const handleVerifyOtp = async (codeToVerify) => {
     const code = codeToVerify || otp.join('');
     if (code.length !== 6) {
-      toast.error('Please enter the full 6-digit code');
+      toast.error(t('authCodeIncomplete'));
       return;
     }
 
@@ -134,11 +135,11 @@ const AuthPage = () => {
       const userData = res.data?.user || res.data;
       setSessionToken(res.data?.token || userData?.token);
       localStorage.setItem('slind_user', JSON.stringify(userData));
-      toast.success(mode === 'signup' ? 'Account created successfully!' : 'Welcome back!');
+      toast.success(mode === 'signup' ? t('authCreated') : t('authWelcomeToast'));
       navigate('/');
     } catch (err) {
       console.error('Verify error:', err);
-      toast.error(err.response?.data?.error || 'Invalid or expired confirmation code');
+      toast.error(err.response?.data?.error || t('authInvalidCode'));
     } finally {
       setIsLoading(false);
     }
@@ -254,8 +255,8 @@ const AuthPage = () => {
         {view === 'initial' && (
           <div className="w-full flex flex-col items-center justify-center my-auto">
             <div className="text-center mb-10">
-              <h1 className="text-4xl font-bold tracking-tight text-white mb-2">Get started</h1>
-              <p className="text-sm font-medium text-white/50">Log in or Sign up</p>
+              <h1 className="text-4xl font-bold tracking-tight text-white mb-2">{t('authTitle')}</h1>
+              <p className="text-sm font-medium text-white/50">{t('authSub')}</p>
             </div>
 
             <div className="w-full flex flex-col gap-3.5">
@@ -265,7 +266,7 @@ const AuthPage = () => {
                 onClick={handleGoogleLogin}
               >
                 <GoogleIcon className="w-5 h-5" />
-                <span>Continue with Google</span>
+                <span>{t('authGoogle')}</span>
               </button>
 
               <button
@@ -277,7 +278,7 @@ const AuthPage = () => {
                 }}
               >
                 <EnvelopeIcon className="w-5 h-5 text-white" />
-                <span>Continue with email</span>
+                <span>{t('authEmail')}</span>
               </button>
             </div>
           </div>
@@ -291,19 +292,19 @@ const AuthPage = () => {
               {mode === 'signup' ? (
                 <>
                   <h1 className="text-[34px] sm:text-[38px] font-bold text-white leading-[1.12] tracking-tight">
-                    Create a<br />nind account
+                    {t('authCreateTitle1')}<br />{t('authCreateTitle2')}
                   </h1>
                   <p className="text-[16px] text-zinc-400 mt-2 font-normal">
-                    Enter your email address.
+                    {t('authCreateSub')}
                   </p>
                 </>
               ) : (
                 <>
                   <h1 className="text-[34px] sm:text-[38px] font-bold text-white leading-[1.12] tracking-tight">
-                    Welcome back
+                    {t('authWelcome')}
                   </h1>
                   <p className="text-[16px] text-zinc-400 mt-2 font-normal">
-                    Enter the email address associated with your nind account.
+                    {t('authWelcomeSub')}
                   </p>
                 </>
               )}
@@ -360,7 +361,7 @@ const AuthPage = () => {
               {isLoading ? (
                 <Loader2 className="w-5 h-5 animate-spin" />
               ) : (
-                <span>Continue</span>
+                <span>{t('authContinue')}</span>
               )}
             </button>
           </form>
@@ -372,10 +373,10 @@ const AuthPage = () => {
             {/* Header */}
             <div className="mb-6">
               <h1 className="text-[30px] sm:text-[34px] font-bold text-white leading-[1.15] tracking-tight">
-                We have sent the confirmation code
+                {t('authSentTitle')}
               </h1>
               <p className="text-[16px] text-zinc-400 mt-2 font-normal">
-                to <span className="text-white font-medium">{email}</span>
+                {t('authSentTo')} <span className="text-white font-medium">{email}</span>
               </p>
             </div>
 
@@ -402,14 +403,14 @@ const AuthPage = () => {
             {/* Resend Code */}
             <div className="mb-8 flex items-center justify-center text-sm">
               {resendTimer > 0 ? (
-                <span className="text-zinc-500 font-medium">Resend in {resendTimer}s</span>
+                <span className="text-zinc-500 font-medium">{t('authResendIn', { s: resendTimer })}</span>
               ) : (
                 <button
                   type="button"
                   onClick={handleResend}
                   className="text-white font-medium hover:underline cursor-pointer"
                 >
-                  Resend
+                  {t('authResend')}
                 </button>
               )}
             </div>
@@ -428,7 +429,7 @@ const AuthPage = () => {
               {isLoading ? (
                 <Loader2 className="w-5 h-5 animate-spin" />
               ) : (
-                <span>Continue</span>
+                <span>{t('authContinue')}</span>
               )}
             </button>
           </div>
@@ -439,11 +440,11 @@ const AuthPage = () => {
       {view === 'initial' && (
         <div className="w-full max-w-md z-10 text-center pb-2">
           <p className="text-[12px] text-zinc-500 leading-relaxed">
-            By continuing, I acknowledge the{' '}
-            <Link to="/privacy" className="text-zinc-400 hover:text-white underline">Privacy Policy</Link>
-            {' '}and agree to the{' '}
-            <Link to="/terms" className="text-zinc-400 hover:text-white underline">Terms of Service</Link>
-            . I also confirm that I am at least 16 years old.
+            {t('authConsentPre')}{' '}
+            <Link to="/privacy" className="text-zinc-400 hover:text-white underline">{t('authPrivacy')}</Link>
+            {' '}{t('authConsentMid')}{' '}
+            <Link to="/terms" className="text-zinc-400 hover:text-white underline">{t('authTerms')}</Link>
+            {t('authConsentPost')}
           </p>
         </div>
       )}

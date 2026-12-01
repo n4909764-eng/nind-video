@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { NindLogo } from "@/components/custom/NindLogo";
 import { Link, useNavigate } from "react-router-dom";
+import { useAppLanguage } from "@/utils/translations";
+import LanguagePill from "@/components/custom/LanguagePill";
 
 export const SUPPORT_EMAIL = "support@nind.pro";
 
@@ -108,6 +110,7 @@ function CookieSettingsWidget() {
 }
 
 export default function InfoLayout({ page }) {
+  const { t, lang } = useAppLanguage();
   const navigate = useNavigate();
   useEffect(() => {
     document.title = `${page.title} · nind ai`;
@@ -121,13 +124,14 @@ export default function InfoLayout({ page }) {
         <Link to="/" className="info-logo" aria-label="nind ai home">
           <NindLogo height={28} title="nind ai" />
         </Link>
-        <button type="button" className="info-back" onClick={() => navigate("/")}>← Back to home</button>
+        <button type="button" className="info-back" onClick={() => navigate("/")}>{t("infoBack")}</button>
       </header>
 
       <main className="info-main">
         {page.eyebrow && <div className="info-eyebrow">{page.eyebrow}</div>}
         <h1 className="info-h1">{page.title}</h1>
-        {page.updated && <div className="info-updated">Effective date: {page.updated}</div>}
+        {page.updated && <div className="info-updated">{t("infoEffective")}: {page.updated}</div>}
+        {lang !== "en" && t("infoEnglishOnly") && <div className="info-updated" data-testid="info-english-only">{t("infoEnglishOnly")}</div>}
         {page.intro && page.intro.map((p, i) => <Block key={i} item={p} />)}
 
         {page.widget === "status" && <StatusWidget />}
@@ -135,7 +139,7 @@ export default function InfoLayout({ page }) {
 
         {page.sections?.length > 3 && page.toc !== false && (
           <nav className="info-toc">
-            <div className="info-toc-title">Contents</div>
+            <div className="info-toc-title">{t("infoContents")}</div>
             <ol>
               {page.sections.map((s, i) => <li key={i}><a href={`#s${i + 1}`}>{s.h}</a></li>)}
             </ol>
@@ -158,14 +162,17 @@ export default function InfoLayout({ page }) {
 
       <footer className="info-footer">
         <div className="info-footer-links">
-          <Link to="/terms">Terms</Link>
-          <Link to="/privacy">Privacy</Link>
-          <Link to="/cookies">Cookies</Link>
-          <Link to="/refunds">Refunds</Link>
-          <Link to="/rules">Platform rules</Link>
-          <Link to="/contact">Contact</Link>
+          <Link to="/terms">{t("infoTermsShort")}</Link>
+          <Link to="/privacy">{t("infoPrivacyShort")}</Link>
+          <Link to="/cookies">{t("infoCookiesShort")}</Link>
+          <Link to="/refunds">{t("infoRefundsShort")}</Link>
+          <Link to="/rules">{t("infoRulesShort")}</Link>
+          <Link to="/contact">{t("infoContactShort")}</Link>
         </div>
-        <div className="info-copy">© 2026 nind ai · Oslo, Norway · <a href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a></div>
+        <div className="info-copy-row">
+          <div className="info-copy">© 2026 nind ai · {t("infoLocation")} · <a href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a></div>
+          <LanguagePill />
+        </div>
       </footer>
     </div>
   );

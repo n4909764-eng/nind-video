@@ -1,6 +1,8 @@
 import { Toaster as Sonner, toast } from "sonner";
+import { useAppLanguage } from "@/utils/translations";
 
 const Toaster = ({ toastOptions, ...props }) => {
+  const { t } = useAppLanguage();
   const theme = (typeof document !== "undefined" && document.documentElement.getAttribute("data-theme")) || "dark";
 
   const mergedToastOptions = {
@@ -21,6 +23,7 @@ const Toaster = ({ toastOptions, ...props }) => {
     <Sonner
       theme={theme}
       className="toaster group"
+      containerAriaLabel={t("toasterAria")}
       toastOptions={mergedToastOptions}
       {...props}
     />

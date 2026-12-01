@@ -5,6 +5,8 @@ import extraEs from "../i18n/es.js";
 import extraDe from "../i18n/de.js";
 import extraFr from "../i18n/fr.js";
 import extraPt from "../i18n/pt.js";
+import landing from "../i18n/landing.js";
+import authStrings from "../i18n/auth.js";
 
 // Translations for the app
 export const translations = {
@@ -679,6 +681,8 @@ export const translations = {
 // Signed-in app strings added later live in src/i18n/<lang>.js and are merged here.
 const EXTRA = { en: extraEn, ru: extraRu, es: extraEs, de: extraDe, fr: extraFr, pt: extraPt };
 Object.keys(EXTRA).forEach((l) => { translations[l] = { ...(translations[l] || {}), ...EXTRA[l] }; });
+// Public landing / footer / info-page chrome (t126)
+Object.keys(landing).forEach((l) => { translations[l] = { ...(translations[l] || {}), ...landing[l], ...authStrings[l] }; });
 
 export const SUPPORTED_LANGS = ["en", "fr", "de", "pt", "es", "ru"];
 
@@ -687,7 +691,9 @@ export const fillParams = (text, params) =>
   params ? String(text).replace(/\{(\w+)\}/g, (m, k) => (params[k] !== undefined && params[k] !== null ? String(params[k]) : m)) : text;
 
 export const getTranslation = (lang, key, params) => {
-  const raw = translations[lang]?.[key] || translations.en[key] || key;
+  // An intentionally empty string (e.g. a word that one language doesn't need) stays empty.
+  const own = translations[lang]?.[key];
+  const raw = typeof own === "string" ? own : (translations.en[key] ?? key);
   return fillParams(raw, params);
 };
 

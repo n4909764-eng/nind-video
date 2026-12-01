@@ -1,4 +1,5 @@
 import { useState, useEffect, useLayoutEffect, useRef, useCallback } from "react";
+import LanguagePill from "@/components/custom/LanguagePill";
 import { NindLogo } from "@/components/custom/NindLogo";
 import { useNavigate, Link } from "react-router-dom";
 import { Plus, ArrowUp, X, Loader2, Search, ChevronRight, ChevronLeft, Check, MoreVertical, Download, Edit2, Trash2 } from "lucide-react";
@@ -144,19 +145,9 @@ const UnlockPopup = ({ anchor, onClose, onAction, t }) => {
 };
 
 // Animated placeholder phrases
-const PLACEHOLDER_PHRASES = [
-  "create video story about…",
-  "create promo video about…",
-  "edit my video and add..",
-  "translate my video…",
-];
+// Typing placeholder after "nind ai, " (translated: landPh1..4)
+const LANDING_PH_KEYS = ["landPh1", "landPh2", "landPh3", "landPh4"];
 
-// Placeholder keys for translation
-const PLACEHOLDER_KEYS = [
-  'placeholder1', 'placeholder2', 'placeholder3', 'placeholder4',
-  'placeholder5', 'placeholder6', 'placeholder7', 'placeholder8',
-  'placeholder9', 'placeholder10', 'placeholder11', 'placeholder12'
-];
 
 // Placeholder formats with videos
 const FORMATS = [
@@ -172,10 +163,10 @@ const FORMATS = [
 
 // Example videos for carousel — updated per user spec
 const EXAMPLE_VIDEOS = [
-  { id: 1, title: "Content Creation", subtitle: "Clips about stories, facts, events…", color: "#1F2937", video: "/assets/home/content-creation-chernobyl.mp4", poster: "/assets/home/content-creation-chernobyl.jpg" },
-  { id: 2, title: "Content Editing", subtitle: "Adding Subtitles, AI voice acting, Visual Effects, Frame Extraction, Graphics Elements…", color: "#1E293B", video: "/assets/home/content-editing-podcast.mp4", poster: "/assets/home/content-editing-podcast.jpg" },
-  { id: 3, title: "Product Promo", subtitle: "Promo video about your product", color: "#1E1B4B", video: "/assets/home/product-promo-duolingo.mp4", poster: "/assets/home/product-promo-duolingo.jpg" },
-  { id: 4, title: "Video Translation", subtitle: "Translation using AI dubbing or subtitles", color: "#14532D", video: "/assets/home/video-translation-podcast.mp4", poster: "/assets/home/video-translation-podcast.jpg" },
+  { id: 1, titleKey: "landExCreationTitle", subtitleKey: "landExCreationSub", title: "Content Creation", subtitle: "Clips about stories, facts, events…", color: "#1F2937", video: "/assets/home/content-creation-chernobyl.mp4", poster: "/assets/home/content-creation-chernobyl.jpg" },
+  { id: 2, titleKey: "landExEditingTitle", subtitleKey: "landExEditingSub", title: "Content Editing", subtitle: "Adding Subtitles, AI voice acting, Visual Effects, Frame Extraction, Graphics Elements…", color: "#1E293B", video: "/assets/home/content-editing-podcast.mp4", poster: "/assets/home/content-editing-podcast.jpg" },
+  { id: 3, titleKey: "landExPromoTitle", subtitleKey: "landExPromoSub", title: "Product Promo", subtitle: "Promo video about your product", color: "#1E1B4B", video: "/assets/home/product-promo-duolingo.mp4", poster: "/assets/home/product-promo-duolingo.jpg" },
+  { id: 4, titleKey: "landExTranslationTitle", subtitleKey: "landExTranslationSub", title: "Video Translation", subtitle: "Translation using AI dubbing or subtitles", color: "#14532D", video: "/assets/home/video-translation-podcast.mp4", poster: "/assets/home/video-translation-podcast.jpg" },
 ];
 
 // Perspective grid lines behind the composer (same drawing on mobile and desktop)
@@ -1032,7 +1023,7 @@ export const MainPage = () => {
 
   // Animated placeholder typing effect
   useEffect(() => {
-    const currentPhrase = PLACEHOLDER_PHRASES[phraseIndex % PLACEHOLDER_PHRASES.length];
+    const currentPhrase = t(LANDING_PH_KEYS[phraseIndex % LANDING_PH_KEYS.length]);
     let timeout;
 
     if (isTyping) {
@@ -1055,7 +1046,7 @@ export const MainPage = () => {
         }, 30);
       } else {
         // Finished erasing, move to next phrase
-        setPhraseIndex((prev) => (prev + 1) % PLACEHOLDER_PHRASES.length);
+        setPhraseIndex((prev) => (prev + 1) % LANDING_PH_KEYS.length);
         setIsTyping(true);
       }
     }
@@ -2055,7 +2046,7 @@ export const MainPage = () => {
             <LogoSvg className="logo-svg" />
           </div>
           
-          <span className={`header-overview-text ${headerScrolled ? 'visible' : ''}`}>Overview</span>
+          <span className={`header-overview-text ${headerScrolled ? 'visible' : ''}`}>{t('landOverview')}</span>
           
           <button 
             className={`get-started-btn ${headerScrolled ? 'hidden' : ''}`}
@@ -2073,7 +2064,7 @@ export const MainPage = () => {
         <div className="create-center-section-landing">
           {/* Heading */}
           <div className="create-heading">
-            <h1 className="create-title">Create & Edit</h1>
+            <h1 className="create-title">{t('landHeroTitle')}</h1>
             <p className="create-subtitle">{t('makeVideoEditing')}</p>
           </div>
 
@@ -2198,14 +2189,14 @@ export const MainPage = () => {
                       )}
                     </div>
                     <div className="example-card-overlay">
-                      <h3 className="example-card-title">{video.title}</h3>
-                      <p className="example-card-subtitle">{video.subtitle}</p>
+                      <h3 className="example-card-title">{t(video.titleKey)}</h3>
+                      <p className="example-card-subtitle">{t(video.subtitleKey)}</p>
                     </div>
                   </div>
                 </div>
               ))}
               <div className="examples-and-more-text">
-                And many more!
+                {t('landAndMore')}
               </div>
             </div>
           </div>
@@ -2266,7 +2257,7 @@ export const MainPage = () => {
 
         {/* How it works section */}
         <div className="how-section">
-          <h2 className="section-title">Explore nind ai</h2>
+          <h2 className="section-title">{t('landExplore')}</h2>
           <div className="how-video-wrapper">
             <ShowcasePlayer />
           </div>
@@ -2275,7 +2266,7 @@ export const MainPage = () => {
 
         {/* Discover tools section */}
         <div className="discover-tools-section">
-          <h2 className="section-title">Discover tools</h2>
+          <h2 className="section-title">{t('landDiscover')}</h2>
           
           <div className="discover-tools-grid">
             {/* AI Speech */}
@@ -2286,9 +2277,9 @@ export const MainPage = () => {
                     <path d="M 342.54 740.95 C332.97,739.46 322.83,734.03 315.04,726.24 C311.32,722.53 307.06,717.07 305.56,714.12 C299.73,702.61 300.03,717.98 300.03,438.50 C300.03,187.70 300.08,181.31 301.97,173.82 C306.25,156.81 318.08,143.36 333.57,137.87 C340.97,135.26 353.66,134.37 361.22,135.94 C380.10,139.86 397.36,157.63 400.98,176.89 C402.39,184.36 402.39,693.68 400.98,701.11 C398.73,712.96 390.11,725.68 379.26,733.16 C369.45,739.92 355.26,742.93 342.54,740.95 ZM 519.16 635.84 C498.66,633.46 482.01,619.55 475.72,599.54 L 473.50 592.50 L 473.50 435.50 L 473.50 278.50 L 476.22 271.06 C484.26,249.02 502.82,235.59 525.00,235.76 C547.53,235.94 566.21,249.70 574.18,272.00 L 576.50 278.50 L 576.77 432.74 C577.06,602.84 577.33,594.73 570.83,608.00 C567.24,615.32 559.01,624.51 552.11,628.91 C542.84,634.82 531.28,637.25 519.16,635.84 ZM 161.62 549.89 C145.88,546.19 131.99,533.01 125.81,515.89 L 123.50 509.50 L 123.50 427.50 C123.50,352.10 123.64,344.98 125.27,339.08 C130.52,320.10 146.83,305.08 165.74,301.84 C185.57,298.44 206.57,309.23 216.36,327.87 C223.10,340.69 222.97,338.70 222.99,427.54 C223.00,514.48 223.09,513.00 217.39,524.77 C214.20,531.36 203.73,542.09 197.34,545.33 C186.80,550.66 172.63,552.47 161.62,549.89 ZM 678.10 549.42 C675.14,548.62 670.41,546.74 667.60,545.24 C660.99,541.71 651.23,531.99 647.22,524.93 C640.99,513.96 641.03,514.58 641.01,427.39 C641.01,377.99 641.38,346.25 642.02,342.89 C643.78,333.50 649.14,323.79 656.69,316.28 C664.42,308.59 670.62,304.92 680.00,302.47 C687.61,300.49 698.37,300.88 707.17,303.44 C718.67,306.80 730.48,316.98 736.30,328.57 C742.08,340.06 742.00,338.71 742.00,425.76 C742.00,475.66 741.62,507.75 740.98,511.11 C737.59,529.11 722.96,544.91 705.47,549.47 C698.17,551.37 685.27,551.34 678.10,549.42 Z"/>
                   </svg>
                 </div>
-                <span className="discover-tool-title">AI Speech</span>
+                <span className="discover-tool-title">{t('landToolSpeech')}</span>
               </div>
-              <span className="discover-tool-subtitle">Generating AI-voiceover</span>
+              <span className="discover-tool-subtitle">{t('landToolSpeechSub')}</span>
             </div>
             
             {/* AI Soundtrack */}
@@ -2299,9 +2290,9 @@ export const MainPage = () => {
                     <path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/>
                   </svg>
                 </div>
-                <span className="discover-tool-title">AI Soundtrack</span>
+                <span className="discover-tool-title">{t('landToolSoundtrack')}</span>
               </div>
-              <span className="discover-tool-subtitle">Generating sound effects and music</span>
+              <span className="discover-tool-subtitle">{t('landToolSoundtrackSub')}</span>
             </div>
             
             {/* AI Translation */}
@@ -2312,9 +2303,9 @@ export const MainPage = () => {
                     <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39z"/>
                   </svg>
                 </div>
-                <span className="discover-tool-title">AI Translation</span>
+                <span className="discover-tool-title">{t('landToolTranslation')}</span>
               </div>
-              <span className="discover-tool-subtitle">Video translation with AI-voiceover or subtitles</span>
+              <span className="discover-tool-subtitle">{t('landToolTranslationSub')}</span>
             </div>
             
             {/* AI Cut */}
@@ -2325,9 +2316,9 @@ export const MainPage = () => {
                     <path d="M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z"/>
                   </svg>
                 </div>
-                <span className="discover-tool-title">AI Cut</span>
+                <span className="discover-tool-title">{t('landToolCut')}</span>
               </div>
-              <span className="discover-tool-subtitle">Cutting video with AI</span>
+              <span className="discover-tool-subtitle">{t('landToolCutSub')}</span>
             </div>
             
             {/* AI Script */}
@@ -2338,9 +2329,9 @@ export const MainPage = () => {
                     <path d="M14 2H6c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6zm2 16H8v-2h8v2zm0-4H8v-2h8v2zm-3-5V3.5L18.5 9H13z"/>
                   </svg>
                 </div>
-                <span className="discover-tool-title">AI Script</span>
+                <span className="discover-tool-title">{t('landToolScript')}</span>
               </div>
-              <span className="discover-tool-subtitle">Generating script for video</span>
+              <span className="discover-tool-subtitle">{t('landToolScriptSub')}</span>
             </div>
             
             {/* AI Color grading */}
@@ -2351,9 +2342,9 @@ export const MainPage = () => {
                     <path d="M12 3c-4.97 0-9 4.03-9 9s4.03 9 9 9c.83 0 1.5-.67 1.5-1.5 0-.39-.15-.74-.39-1.01-.23-.26-.38-.61-.38-.99 0-.83.67-1.5 1.5-1.5H16c2.76 0 5-2.24 5-5 0-4.42-4.03-8-9-8zm-5.5 9c-.83 0-1.5-.67-1.5-1.5S5.67 9 6.5 9 8 9.67 8 10.5 7.33 12 6.5 12zm3-4C8.67 8 8 7.33 8 6.5S8.67 5 9.5 5s1.5.67 1.5 1.5S10.33 8 9.5 8zm5 0c-.83 0-1.5-.67-1.5-1.5S13.67 5 14.5 5s1.5.67 1.5 1.5S15.33 8 14.5 8zm3 4c-.83 0-1.5-.67-1.5-1.5S16.67 9 17.5 9s1.5.67 1.5 1.5-.67 1.5-1.5 1.5z"/>
                   </svg>
                 </div>
-                <span className="discover-tool-title">AI Color grading</span>
+                <span className="discover-tool-title">{t('landToolColor')}</span>
               </div>
-              <span className="discover-tool-subtitle">Color grading for a professional look</span>
+              <span className="discover-tool-subtitle">{t('landToolColorSub')}</span>
             </div>
           </div>
         </div>
@@ -2361,7 +2352,7 @@ export const MainPage = () => {
         {/* CTA Section */}
         <div className="cta-section">
           <h2 className="cta-title">
-            Create <span className="cta-selection-box">
+            {t('landCtaPre')} <span className="cta-selection-box">
               <span className="sel-line sel-line-top"></span>
               <span className="sel-line sel-line-bottom"></span>
               <span className="sel-line sel-line-left"></span>
@@ -2370,11 +2361,11 @@ export const MainPage = () => {
               <span className="sel-corner sel-corner-tr"></span>
               <span className="sel-corner sel-corner-bl"></span>
               <span className="sel-corner sel-corner-br"></span>
-              fully edited
-            </span> videos
+              {t('landCtaHighlight')}
+            </span>{t('landCtaPost') ? ` ${t('landCtaPost')}` : ''}
           </h2>
-          <p className="cta-subtitle">Turn any prompt into a polished edited video. AI does the rest.</p>
-          <button className="cta-get-started-btn" onClick={() => navigate('/auth')} data-testid="cta-get-started-btn">Get started</button>
+          <p className="cta-subtitle">{t('landCtaSub')}</p>
+          <button className="cta-get-started-btn" onClick={() => navigate('/auth')} data-testid="cta-get-started-btn">{t('landCtaButton')}</button>
         </div>
         
         {/* Footer */}
@@ -2387,48 +2378,51 @@ export const MainPage = () => {
             
             <div className="footer-columns">
               <div className="footer-column">
-                <h4 className="footer-column-title">Company</h4>
-                <Link to="/about" className="footer-link">About</Link>
-                <Link to="/contact" className="footer-link">Contact</Link>
-                <Link to="/security" className="footer-link">Security</Link>
-                <Link to="/trust" className="footer-link">Trust Center</Link>
-                <Link to="/press" className="footer-link">Press &amp; Media</Link>
-                <Link to="/partnerships" className="footer-link">Partnerships</Link>
+                <h4 className="footer-column-title">{t('footCompany')}</h4>
+                <Link to="/about" className="footer-link">{t('footAbout')}</Link>
+                <Link to="/contact" className="footer-link">{t('footContact')}</Link>
+                <Link to="/security" className="footer-link">{t('footSecurity')}</Link>
+                <Link to="/trust" className="footer-link">{t('footTrust')}</Link>
+                <Link to="/press" className="footer-link">{t('footPress')}</Link>
+                <Link to="/partnerships" className="footer-link">{t('footPartnerships')}</Link>
               </div>
               <div className="footer-column">
-                <h4 className="footer-column-title">Product</h4>
-                <Link to="/upgrade" className="footer-link">Pricing</Link>
-                <Link to="/status" className="footer-link">Status</Link>
-                <Link to="/styles" className="footer-link">Styles</Link>
+                <h4 className="footer-column-title">{t('footProduct')}</h4>
+                <Link to="/upgrade" className="footer-link">{t('footPricing')}</Link>
+                <Link to="/status" className="footer-link">{t('footStatus')}</Link>
+                <Link to="/styles" className="footer-link">{t('footStyles')}</Link>
               </div>
               <div className="footer-column">
-                <h4 className="footer-column-title">Resources</h4>
-                <Link to="/support" className="footer-link">Support</Link>
-                <Link to="/guides" className="footer-link">Guides &amp; Tutorials</Link>
-                <Link to="/blog" className="footer-link">Blog</Link>
-                <Link to="/faq" className="footer-link">FAQs</Link>
+                <h4 className="footer-column-title">{t('footResources')}</h4>
+                <Link to="/support" className="footer-link">{t('footSupport')}</Link>
+                <Link to="/guides" className="footer-link">{t('footGuides')}</Link>
+                <Link to="/blog" className="footer-link">{t('footBlog')}</Link>
+                <Link to="/faq" className="footer-link">{t('footFaq')}</Link>
               </div>
               <div className="footer-column">
-                <h4 className="footer-column-title">Legal</h4>
-                <Link to="/privacy" className="footer-link">Privacy policy</Link>
-                <Link to="/privacy-choices" className="footer-link">Do not sell or share my personal information</Link>
-                <Link to="/cookies" className="footer-link">Cookie settings</Link>
-                <Link to="/enterprise-terms" className="footer-link">Enterprise terms</Link>
-                <Link to="/terms" className="footer-link">General terms</Link>
-                <Link to="/refunds" className="footer-link">Refund policy</Link>
-                <Link to="/rules" className="footer-link">Platform rules</Link>
-                <Link to="/report-abuse" className="footer-link">Report abuse</Link>
-                <Link to="/security-report" className="footer-link">Report security concerns</Link>
-                <Link to="/dpa" className="footer-link">DPA</Link>
+                <h4 className="footer-column-title">{t('footLegal')}</h4>
+                <Link to="/privacy" className="footer-link">{t('footPrivacy')}</Link>
+                <Link to="/privacy-choices" className="footer-link">{t('footPrivacyChoices')}</Link>
+                <Link to="/cookies" className="footer-link">{t('footCookies')}</Link>
+                <Link to="/enterprise-terms" className="footer-link">{t('footEnterprise')}</Link>
+                <Link to="/terms" className="footer-link">{t('footTerms')}</Link>
+                <Link to="/refunds" className="footer-link">{t('footRefunds')}</Link>
+                <Link to="/rules" className="footer-link">{t('footRules')}</Link>
+                <Link to="/report-abuse" className="footer-link">{t('footReportAbuse')}</Link>
+                <Link to="/security-report" className="footer-link">{t('footSecurityReport')}</Link>
+                <Link to="/dpa" className="footer-link">{t('footDpa')}</Link>
               </div>
               <div className="footer-column">
-                <h4 className="footer-column-title">Community</h4>
-                <Link to="/community" className="footer-link">Community</Link>
-                <Link to="/blog" className="footer-link">Blog</Link>
-                <Link to="/contact" className="footer-link">Feedback</Link>
+                <h4 className="footer-column-title">{t('footCommunity')}</h4>
+                <Link to="/community" className="footer-link">{t('footCommunityLink')}</Link>
+                <Link to="/blog" className="footer-link">{t('footBlog')}</Link>
+                <Link to="/contact" className="footer-link">{t('footFeedback')}</Link>
               </div>
             </div>
-            <div className="footer-bottom">© 2026 nind ai · Create video content. Edit video content. With nind AI.</div>
+            <div className="footer-bottom with-lang">
+              <span className="footer-bottom-text">{t('footBottom')}</span>
+              <LanguagePill />
+            </div>
           </div>
         </footer>
         </div>

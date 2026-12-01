@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useAppLanguage } from "@/utils/translations";
 
 // Landing "Explore nind ai" showcase: Create → Edit → Change play one after another, looping.
 // Plays only while the player is on screen; the round button pauses/resumes playback.
@@ -25,6 +26,7 @@ const PauseIcon = () => (
 );
 
 export default function ShowcasePlayer() {
+  const { t } = useAppLanguage();
   const rootRef = useRef(null);
   const videoRefs = useRef([]);
   const [active, setActive] = useState(0);
@@ -87,15 +89,15 @@ export default function ShowcasePlayer() {
           disablePictureInPicture
           preload={i === 0 ? "auto" : "metadata"}
           onEnded={() => onEnded(i)}
-          aria-label={`nind ai — ${c.title}`}
+          aria-label={`nind ai: ${c.title}`}
         />
       ))}
       <button
         type="button"
         className="showcase-toggle"
         onClick={() => setUserPaused((p) => !p)}
-        aria-label={userPaused ? "Play video" : "Pause video"}
-        title={userPaused ? "Play" : "Pause"}
+        aria-label={userPaused ? t("showcasePlay") : t("showcasePause")}
+        title={userPaused ? t("showcasePlay") : t("showcasePause")}
       >
         {userPaused ? <PlayIcon /> : <PauseIcon />}
       </button>
