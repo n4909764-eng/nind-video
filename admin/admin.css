@@ -110,6 +110,28 @@ input { font: inherit; }
 .delta.down { color: #D93A3A; }
 .sec-title { margin: 22px 2px 8px; font-size: 17px; font-weight: 700; }
 .fin-chart { margin-top: 4px; }
+.intro-card { margin-top: 18px; border: 1px solid #ECECEF; border-radius: 20px; padding: 16px; background: #FAFAFB; animation: rise .25s ease both; }
+.intro-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.intro-title { font-size: 16px; font-weight: 700; }
+.intro-sub { margin-top: 3px; font-size: 13px; color: rgba(0, 0, 0, .5); }
+.intro-badge { flex-shrink: 0; font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 999px; }
+.intro-badge.on { background: #E7F7EC; color: #1A7F3C; }
+.intro-badge.off { background: #EFEFF2; color: rgba(0, 0, 0, .55); }
+.intro-usage { margin-top: 14px; }
+.intro-usage-top { display: flex; justify-content: space-between; font-size: 13px; color: rgba(0, 0, 0, .55); font-variant-numeric: tabular-nums; }
+.intro-usage-top b { color: #111; }
+.intro-bar { margin-top: 7px; height: 6px; border-radius: 99px; background: #E6E6EA; overflow: hidden; }
+.intro-bar i { display: block; height: 100%; border-radius: inherit; background: #111; transition: width .3s ease; }
+.intro-row { margin-top: 14px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.intro-limit { display: flex; align-items: center; gap: 8px; font-size: 13px; color: rgba(0, 0, 0, .55); }
+.intro-limit input { width: 84px; height: 38px; border: 1px solid #E0E0E5; border-radius: 12px; padding: 0 12px; font: inherit; font-size: 15px; color: #111; background: #fff; outline: none; font-variant-numeric: tabular-nums; }
+.intro-limit input:focus { border-color: #111; }
+.intro-spacer { flex: 1; }
+.intro-btn { height: 38px; padding: 0 16px; border-radius: 999px; border: 0; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+.intro-btn.dark { background: #111; color: #fff; }
+.intro-btn.ghost { background: #EAEAEE; color: #111; }
+.intro-btn:disabled { opacity: .5; cursor: default; }
+.intro-err { margin-top: 8px; font-size: 13px; color: #C0352B; }
 .fin-chart .chart { margin-left: -6px; }
 .plist { display: flex; flex-direction: column; }
 .prow { display: flex; gap: 12px; padding: 12px 2px; border-bottom: 1px solid #F0F0F2; }

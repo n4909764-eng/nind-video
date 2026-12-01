@@ -276,6 +276,56 @@ function BaseTab({ users }) {
   );
 }
 
+// Starter intro price ($12.99 first month, then $20) for the first N first-time subscribers.
+function IntroCard() {
+  const [st, setSt] = useState(null);
+  const [limit, setLimit] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  useEffect(() => {
+    api("intro").then((r) => { setSt(r); setLimit(String(r.limit)); }).catch(() => setErr("Could not load"));
+  }, []);
+  const save = async (patch) => {
+    setBusy(true); setErr("");
+    try { const r = await api("intro", { method: "POST", body: JSON.stringify(patch) }); setSt(r); setLimit(String(r.limit)); }
+    catch (e) { setErr(e.message === "bad_limit" ? "Enter a whole number" : "Could not save"); }
+    finally { setBusy(false); }
+  };
+  if (!st) return <div className="intro-card" data-testid="adm-intro">{err || "Loading..."}</div>;
+  const pct = st.limit > 0 ? Math.min(100, (st.used / st.limit) * 100) : 100;
+  const status = st.active ? "Live" : !st.enabled ? "Off" : "Limit reached";
+  const limitDirty = limit.trim() !== String(st.limit);
+  return (
+    <div className="intro-card" data-testid="adm-intro">
+      <div className="intro-head">
+        <div>
+          <div className="intro-title">Starter intro price</div>
+          <div className="intro-sub">{st.active ? `New subscribers pay ${fmtUsd(st.price)} for the first month, then ${fmtUsd(st.regular)}/mo` : `Starter costs ${fmtUsd(st.regular)}/mo for everyone`}</div>
+        </div>
+        <span className={`intro-badge ${st.active ? "on" : "off"}`} data-testid="adm-intro-status">{status}</span>
+      </div>
+      <div className="intro-usage">
+        <div className="intro-usage-top"><span>Used slots</span><b data-testid="adm-intro-used">{fmtNum(st.used)} / {fmtNum(st.limit)}</b></div>
+        <div className="intro-bar"><i style={{ width: `${pct}%` }} /></div>
+      </div>
+      <div className="intro-row">
+        <label className="intro-limit">
+          <span>Limit</span>
+          <input inputMode="numeric" value={limit} onChange={(e) => setLimit(e.target.value.replace(/[^0-9]/g, "").slice(0, 7))} data-testid="adm-intro-limit" />
+        </label>
+        {limitDirty && <button className="intro-btn ghost" disabled={busy || !limit} onClick={() => save({ limit: Number(limit) })} data-testid="adm-intro-save">Save</button>}
+        <div className="intro-spacer" />
+        {st.enabled ? (
+          <button className="intro-btn dark" disabled={busy} onClick={() => save({ enabled: false })} data-testid="adm-intro-off">Back to {fmtUsd(st.regular)}</button>
+        ) : (
+          <button className="intro-btn dark" disabled={busy} onClick={() => save({ enabled: true })} data-testid="adm-intro-on">Turn on {fmtUsd(st.price)}</button>
+        )}
+      </div>
+      {err && <div className="intro-err">{err}</div>}
+    </div>
+  );
+}
+
 function FinanceTab({ fin, period }) {
   if (!fin) return <div className="loading">Loading...</div>;
   const delta = fin.prev_revenue == null ? null : fin.prev_revenue === 0 ? (fin.revenue > 0 ? "new" : null) : ((fin.revenue - fin.prev_revenue) / fin.prev_revenue) * 100;
@@ -289,6 +339,7 @@ function FinanceTab({ fin, period }) {
   ];
   return (
     <>
+      <IntroCard />
       <div className="fin-grid">
         {cards.map((c) => (
           <div className="fin-card" key={c.k} data-testid="adm-fin-card">

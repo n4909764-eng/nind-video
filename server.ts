@@ -1,4 +1,4 @@
-import { PLANS, findPlan, planByVariant, createCheckout, createCheckoutFor, verifyWebhook, pick, PlanDef, TOPUPS, topUpByVariant, STARTER_PROMO, fetchStarterPromo, invalidatePromoCache } from './whop';
+import { PLANS, findPlan, planByVariant, createCheckout, createCheckoutFor, verifyWebhook, pick, PlanDef, TOPUPS, topUpByVariant, STARTER_INTRO, isIntroVariant } from './whop';
 import express, { Request, Response } from 'express';
 import path from 'path';
 import fs from 'fs';
@@ -131,7 +131,8 @@ interface Database {
   whop_payments?: Record<string, string>;    // payment id -> user id (credits granted once per payment)
   whop_checkouts?: Record<string, { user_id: string; plan_key: string; created_at: string }>;
   whop_unmatched?: any[];                    // paid events we could not map to a user (manual review)
-  starter_promo_count?: number;              // Starter intro ($12.99) purchases seen by webhook
+  starter_promo_count?: number;              // Starter intro ($12.99) first payments seen by webhook
+  intro_settings?: { enabled: boolean; limit: number; updated_at?: string }; // admin: Starter intro on/off + limit
   whop_topups?: Record<string, { user_id: string; credits: number; created_at: string }>;
   support_requests?: SupportRequest[];
   sessions?: Record<string, SessionRec>;     // sha256(token) -> session
@@ -301,6 +302,10 @@ mountAdmin(app, {
   distDir: path.resolve(__dirname, 'admin-dist'),
   plans: PLANS,
   topups: TOPUPS,
+  intro: {
+    get: () => ({ ...starterPromoState(), price: STARTER_INTRO.price, regular: STARTER_INTRO.regular }),
+    set: updateIntroSettings,
+  },
 });
 app.use(visitorTracker({ getDb: () => db as any, saveDb, sessionUserId: (req) => sessionUser(req)?.user_id }));
 
@@ -388,14 +393,34 @@ function starterPromoEligible(user?: User): boolean {
   return !user.ever_subscribed && !user.starter_promo_used && !user.whop_membership_id && !user.plan_key && (!user.plan || user.plan === 'free');
 }
 
-/** Intro price is live while fewer than 300 buyers used it (Whop promo usage + our own webhook counter). */
-async function starterPromoState() {
-  const w = await fetchStarterPromo();
-  const local = db.starter_promo_count || 0;
-  const used = Math.max(local, w.uses ?? 0);
-  const limit = Math.min(STARTER_PROMO.limit, w.stock ?? STARTER_PROMO.limit);
-  const active = (w.status === null || w.status === 'active') && used < limit;
-  return { active, used, limit, remaining: Math.max(0, limit - used) };
+/**
+ * Starter intro price ($12.99 first month) state. Admin controls `enabled` and `limit` (db.intro_settings).
+ * used = distinct users whose first payment on the intro Whop price was paid (payments_log, promo:true),
+ * never less than the webhook counter. The offer is live while enabled && used < limit.
+ */
+function introSettings() {
+  if (!db.intro_settings) db.intro_settings = { enabled: true, limit: STARTER_INTRO.defaultLimit };
+  return db.intro_settings;
+}
+function starterPromoState() {
+  const cfg = introSettings();
+  const users = new Set((db.payments_log || []).filter((p) => p.promo).map((p) => p.user_id));
+  const used = Math.max(users.size, db.starter_promo_count || 0);
+  const limit = Math.max(0, Math.floor(Number(cfg.limit) || 0));
+  const active = !!cfg.enabled && used < limit;
+  return { enabled: !!cfg.enabled, active, used, limit, remaining: Math.max(0, limit - used) };
+}
+function updateIntroSettings(patch: { enabled?: unknown; limit?: unknown }) {
+  const cfg = introSettings();
+  if (typeof patch.enabled === 'boolean') cfg.enabled = patch.enabled;
+  if (patch.limit !== undefined) {
+    const n = Math.floor(Number(patch.limit));
+    if (!Number.isFinite(n) || n < 0 || n > 1_000_000) throw new Error('bad_limit');
+    cfg.limit = n;
+  }
+  cfg.updated_at = new Date().toISOString();
+  saveDb();
+  return { ...starterPromoState(), price: STARTER_INTRO.price, regular: STARTER_INTRO.regular };
 }
 
 /** The job's spending limit: never more than the user's available balance (and the level's cap). */
@@ -1432,11 +1457,10 @@ function processWhopEvent(evt: any): string {
     if (!plan) return 'ignored_unknown_plan';
     const user = findWhopUser(d);
     if (!user) { db.whop_unmatched!.push({ at: new Date().toISOString(), type, payment: payId, variant: plan.variantId, email: pick.email(d) }); return 'unmatched_user'; }
-    const promo = pick.promo(d);
-    const promoUsed = plan.key === STARTER_PROMO.planKey && !user.starter_promo_used &&
-      (promo === STARTER_PROMO.id.toLowerCase() || promo === STARTER_PROMO.code.toLowerCase() ||
-        (!promo && pick.meta(d).nind_promo === 'starter_intro' && !(Number(d.subtotal ?? d.total ?? d.usd_total ?? 0) >= STARTER_PROMO.regular)));
-    if (promoUsed) { user.starter_promo_used = true; db.starter_promo_count = (db.starter_promo_count || 0) + 1; invalidatePromoCache(); }
+    // First paid payment on the hidden intro price ($12.99) uses up one intro slot (once per user).
+    // Its later renewals ($20, same Whop price) are regular Starter payments.
+    const promoUsed = isIntroVariant(pick.variant(d)) && !user.starter_promo_used;
+    if (promoUsed) { user.starter_promo_used = true; db.starter_promo_count = (db.starter_promo_count || 0) + 1; }
     activateSubscription(user, plan, pick.membership(d));
     if (d.user_id || d.user?.id) user.whop_user_id = d.user_id || d.user?.id;
     grantSubscriptionPeriod(user, plan);
@@ -1444,7 +1468,7 @@ function processWhopEvent(evt: any): string {
     user.next_credit_at = plan.cycle === 'annual' ? new Date(now + 30 * DAY).toISOString() : undefined;
     user.period_end = new Date(now + (plan.cycle === 'annual' ? 365 : 30) * DAY).toISOString();
     if (payId) db.whop_payments![payId] = user.user_id;
-    logPayment({ id: payId || `s_${Date.now()}`, user_id: user.user_id, kind: 'subscription', plan_key: plan.key, credits: plan.credits, amount_usd: paidAmount(d, promoUsed ? STARTER_PROMO.price : plan.price), promo: promoUsed || undefined, created_at: new Date().toISOString() });
+    logPayment({ id: payId || `s_${Date.now()}`, user_id: user.user_id, kind: 'subscription', plan_key: plan.key, credits: plan.credits, amount_usd: paidAmount(d, promoUsed ? STARTER_INTRO.price : plan.price), promo: promoUsed || undefined, created_at: new Date().toISOString() });
     console.log(`[whop] ${payId} -> ${user.user_id} ${plan.key} (+${plan.credits} credits, reason ${d.billing_reason || '-'})`);
     return 'granted';
   }
@@ -1516,12 +1540,13 @@ app.get('/api/subscription/plans', (_req: Request, res: Response) => {
   });
 });
 
-// Starter intro offer for the Upgrade page: { active, eligible, price, regular, remaining }
-app.get('/api/subscription/offer', async (req: Request, res: Response) => {
+// Public, read-only: is the Starter intro price live? No counts or limits are exposed.
+app.get('/api/subscription/offer', (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
   const user = sessionUser(req);
-  const st = await starterPromoState();
+  const introActive = starterPromoState().active;
   const eligible = starterPromoEligible(user);
-  res.json({ starter_intro: { active: st.active, eligible, show: st.active && eligible, price: STARTER_PROMO.price, regular: STARTER_PROMO.regular, remaining: st.remaining, limit: st.limit } });
+  res.json({ introActive, starter_intro: { active: introActive, eligible, show: introActive && eligible, price: STARTER_INTRO.price, regular: STARTER_INTRO.regular } });
 });
 
 // Body: { user_id, tier: 'starter'|'creator', credits?: 3000|6000|9000, cycle: 'monthly'|'annually' }
@@ -1533,12 +1558,12 @@ app.post('/api/subscription/checkout', async (req: Request, res: Response) => {
   if (!plan) return res.status(400).json({ error: 'unknown_plan' });
   const sessionId = `chk_${crypto.randomBytes(8).toString('hex')}`;
   try {
-    let promoCode: string | undefined;
-    if (plan.key === STARTER_PROMO.planKey && starterPromoEligible(user) && (await starterPromoState()).active) promoCode = STARTER_PROMO.code;
-    const co = await createCheckout(plan, user.user_id, `${publicUrl(req)}/subscription/success?session_id=${sessionId}`, promoCode);
+    // Decided at request time: intro price only while the admin offer is live and this user never used it.
+    const intro = plan.key === STARTER_INTRO.planKey && starterPromoEligible(user) && starterPromoState().active;
+    const co = await createCheckout(plan, user.user_id, `${publicUrl(req)}/subscription/success?session_id=${sessionId}`, intro);
     db.whop_checkouts![sessionId] = { user_id: user.user_id, plan_key: plan.key, created_at: new Date().toISOString() };
     saveDb();
-    res.json({ url: co.url, session_id: sessionId, mode: co.mode, plan: plan.key, intro_price: !!promoCode });
+    res.json({ url: co.url, session_id: sessionId, mode: co.mode, plan: plan.key, intro_price: intro, variant_id: intro ? STARTER_INTRO.variantId : plan.variantId });
   } catch (e: any) {
     console.error('[whop] checkout error', e?.message);
     res.status(502).json({ error: 'checkout_failed', message: 'Could not open checkout. Please try again.' });

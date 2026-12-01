@@ -88,3 +88,16 @@ Register after deploy: Whop dashboard → Developer → Webhooks → URL `https:
 - Sign-in: password + 6-digit authenticator code; lockout after 5 wrong tries per IP; 2 h session (30 min idle).
 - Stats come from `data/db.json`: users, generations, subscriptions, Whop payments (`payments_log`),
   and first-party anonymous visitor counting (`nvid` cookie, no third-party analytics).
+
+### Starter intro price ($12.99 first month)
+
+- Whop: hidden price `plan_5IlRn4PkZTBhK` on the nind ai product: `initial_price` 12.99 paid at checkout,
+  then a 30-day period, then `renewal_price` 20 every 30 days (tax included, local currency off). No promo code.
+  The regular Starter price `plan_PEoFZUohfP7EQ` ($20/mo) is unchanged and used whenever the offer is off.
+- The server picks the price per checkout request: intro only if the offer is on, used < limit, and the user
+  never subscribed / never used the intro before; otherwise the regular $20 price.
+- Used slots = distinct users whose first payment on the intro price arrived through the Whop webhook
+  (`payments_log` entries with `promo: true`, never less than `starter_promo_count`). Renewals do not count.
+- Admin panel > Finance > "Starter intro price": Live / Off / Limit reached, used N / limit, editable limit,
+  "Back to $20" and "Turn on $12.99". Stored in `db.json` (`intro_settings`).
+- Public `GET /api/subscription/offer` returns only `introActive` (+ the signed-in user's eligibility), no counts.

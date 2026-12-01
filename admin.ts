@@ -16,7 +16,8 @@ import path from 'path';
 import bcrypt from 'bcryptjs';
 
 type AnyDb = any;
-interface Deps { getDb: () => AnyDb; saveDb: () => void; distDir: string; plans: any[]; topups: any[] }
+interface IntroCtl { get: () => any; set: (patch: { enabled?: unknown; limit?: unknown }) => any }
+interface Deps { getDb: () => AnyDb; saveDb: () => void; distDir: string; plans: any[]; topups: any[]; intro?: IntroCtl }
 
 const DAY = 86400000;
 const BOT_UA = /bot|crawl|spider|slurp|preview|facebookexternalhit|embedly|curl|wget|python|java\/|go-http|headless|lighthouse|pingdom|uptime|monitor/i;
@@ -385,6 +386,13 @@ export function mountAdmin(app: Express, d: Deps) {
       if (req.method === 'GET' && sub === '/api/overview') return res.json(overview(db, period, tz));
       if (req.method === 'GET' && sub === '/api/users') return res.json({ users: userList(db, d.plans, d.topups) });
       if (req.method === 'GET' && sub === '/api/finance') return res.json(finance(db, period, tz, d.plans, d.topups));
+      // Starter intro price ($12.99 first month): on/off + limit. POST goes through the CSRF check above.
+      if (d.intro && req.method === 'GET' && sub === '/api/intro') return res.json(d.intro.get());
+      if (d.intro && req.method === 'POST' && sub === '/api/intro') {
+        const b = req.body || {};
+        try { return res.json(d.intro.set({ enabled: b.enabled, limit: b.limit })); }
+        catch { return res.status(400).json({ error: 'bad_limit' }); }
+      }
     } catch (e: any) {
       console.error('[admin] error', e?.message);
       return res.status(500).json({ error: 'server_error' });

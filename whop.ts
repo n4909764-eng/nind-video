@@ -30,7 +30,10 @@ export function findPlan(tier: string, credits: number, cycle: string): PlanDef 
 }
 
 export function planByVariant(id?: string | null): PlanDef | undefined {
-  return id ? PLANS.find((p) => p.variantId === id) : undefined;
+  if (!id) return undefined;
+  // The hidden Starter intro price ($12.99 first month, then $20) is the Starter monthly plan.
+  if (id === STARTER_INTRO.variantId) return PLANS.find((p) => p.key === STARTER_INTRO.planKey);
+  return PLANS.find((p) => p.variantId === id);
 }
 
 
@@ -44,53 +47,28 @@ export const TOPUPS: TopUpDef[] = [
 ];
 export const topUpByVariant = (id?: string | null) => (id ? TOPUPS.find((t) => t.variantId === id) : undefined);
 
-// Starter intro offer: first month $12.99 instead of $20 for the first 300 first-time subscribers.
-// Whop promo code (flat $7.01 off, once, new users only, one per customer, stock 300) on starter_monthly only.
-export const STARTER_PROMO = {
-  id: env('WHOP_STARTER_PROMO_ID', 'promo_GEm0b6GRVtwA'),
-  code: env('WHOP_STARTER_PROMO_CODE', 'nindstart'),
-  limit: Number(env('WHOP_STARTER_PROMO_LIMIT', '300')),
+// Starter intro offer: first month $12.99 instead of $20 for the first N first-time subscribers.
+// A separate hidden Whop price on the same product: initial_price 12.99 charged at checkout, then a
+// 30-day period, then renewal_price 20 every 30 days (tax included, no local-currency conversion).
+// No promo code: the server simply sends eligible buyers to this price while the offer is on.
+export const STARTER_INTRO = {
+  variantId: env('WHOP_PLAN_STARTER_INTRO', 'plan_5IlRn4PkZTBhK'),
   planKey: 'starter_monthly',
   price: 12.99,
   regular: 20,
+  defaultLimit: Number(env('WHOP_STARTER_INTRO_LIMIT', '300')),
 };
-
-let promoCache: { at: number; uses: number | null; stock: number | null; status: string | null } | null = null;
-/** Reads the promo code's live usage from Whop (cached 60 s). Returns nulls when Whop is unreachable. */
-export async function fetchStarterPromo(): Promise<{ uses: number | null; stock: number | null; status: string | null }> {
-  if (promoCache && Date.now() - promoCache.at < 60_000) return promoCache;
-  const key = process.env.WHOP_API_KEY;
-  let out = { uses: null as number | null, stock: null as number | null, status: null as string | null };
-  if (key) {
-    try {
-      const r = await fetch(`${API}/promo_codes/${STARTER_PROMO.id}`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(5000) });
-      if (r.ok) {
-        const j: any = await r.json();
-        out = { uses: Number(j.uses ?? 0), stock: j.unlimited_stock ? null : Number(j.stock ?? 0), status: String(j.status || '') };
-      }
-    } catch { /* offline: fall back to the local counter */ }
-  }
-  promoCache = { at: Date.now(), ...out };
-  return out;
-}
-export function invalidatePromoCache() { promoCache = null; }
+export const isIntroVariant = (id?: string | null) => !!id && id === STARTER_INTRO.variantId;
 
 const API = 'https://api.whop.com/api/v1';
 
 /**
  * Creates a Whop checkout configuration for a variant with the given metadata (nind_user_id etc.).
  * Without WHOP_API_KEY falls back to the variant's public checkout link (the webhook then maps the buyer by e-mail).
- * `promoCode` is pre-applied through the hosted checkout's ?promoCode= parameter.
  */
-export async function createCheckoutFor(variantId: string, metadata: Record<string, string>, redirectUrl: string, promoCode?: string): Promise<{ url: string; id?: string; mode: 'api' | 'link' }> {
+export async function createCheckoutFor(variantId: string, metadata: Record<string, string>, redirectUrl: string): Promise<{ url: string; id?: string; mode: 'api' | 'link' }> {
   const key = process.env.WHOP_API_KEY;
-  const withPromo = (u: string) => {
-    if (!promoCode) return u;
-    const url = new URL(u);
-    url.searchParams.set('promoCode', promoCode);
-    return url.toString();
-  };
-  const link = withPromo(`https://whop.com/checkout/${variantId}`);
+  const link = `https://whop.com/checkout/${variantId}`;
   if (!key) return { url: link, mode: 'link' };
   // Whop accepts only https redirect URLs (local http dev servers get Whop's default success page).
   const body: any = { variant_id: variantId, metadata };
@@ -101,15 +79,16 @@ export async function createCheckoutFor(variantId: string, metadata: Record<stri
     body: JSON.stringify(body),
   });
   const j: any = await r.json().catch(() => ({}));
-  if (r.ok && j.purchase_url) return { url: withPromo(j.purchase_url), id: j.id, mode: 'api' };
+  if (r.ok && j.purchase_url) return { url: j.purchase_url, id: j.id, mode: 'api' };
   console.warn(`[whop] checkout_configurations failed: ${r.status} ${String(j?.error?.message || j?.message || '').slice(0, 200)}`);
   return { url: link, mode: 'link' };
 }
 
-export function createCheckout(plan: PlanDef, userId: string, redirectUrl: string, promoCode?: string) {
+/** `intro` sends the buyer to the Starter intro price ($12.99 first month) instead of the plan's own price. */
+export function createCheckout(plan: PlanDef, userId: string, redirectUrl: string, intro = false) {
   const metadata: Record<string, string> = { nind_user_id: userId, nind_plan: plan.key };
-  if (promoCode) metadata.nind_promo = 'starter_intro';
-  return createCheckoutFor(plan.variantId, metadata, redirectUrl, promoCode);
+  if (intro) metadata.nind_intro = '1';
+  return createCheckoutFor(intro ? STARTER_INTRO.variantId : plan.variantId, metadata, redirectUrl);
 }
 
 /** Standard Webhooks: base64(HMAC-SHA256(key, `${id}.${timestamp}.${body}`)), header "v1,<sig> [v1,<sig2>...]". */
