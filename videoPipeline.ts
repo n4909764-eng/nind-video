@@ -1150,14 +1150,21 @@ export function headlineIndexes(scenes: SceneSpec[], words: Word[], ranges: { fr
   return headlines;
 }
 
-/** Overlay timing next to its trigger word, never colliding with a headline caption. */
+/** Overlay timing next to its trigger word, never colliding with a headline caption. The sticker stays
+ * anchored to its trigger: a headline that starts later trims it, one already on screen may delay it a
+ * little, and if neither leaves enough time the sticker is dropped (it used to be pushed past the headline,
+ * which could land it in a later scene about something else). */
 export function overlayWindow(words: Word[], wi: number, duration: number, headlines: { start_idx: number; end_idx: number }[], len = 2.8) {
-  let start = Math.max(0, (words[wi]?.start ?? 0) - 0.1);
+  const anchor = Math.max(0, (words[wi]?.start ?? 0) - 0.1);
+  let start = anchor;
   let end = Math.min(duration - 0.05, start + len);
-  for (const h of headlines) {
+  for (const h of [...headlines].sort((x, y) => words[x.start_idx].start - words[y.start_idx].start)) {
     const hs = words[h.start_idx].start; const he = words[h.end_idx].end + 0.9;
-    if (start < he && end > hs) { start = he; end = Math.min(duration - 0.05, start + len - 0.2); }
+    if (!(start < he && end > hs)) continue;
+    if (hs > start) end = Math.min(end, hs - 0.1);          // headline comes later: end the sticker before it
+    else { start = he; end = Math.min(duration - 0.05, start + len - 0.2); } // headline already showing: wait for it
   }
+  if (start - anchor > 1.2) return null;                     // too far from the word it illustrates
   return end - start < 1.4 ? null : { start, end };
 }
 
