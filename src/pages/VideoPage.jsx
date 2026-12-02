@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import axios from "axios";
 import AttachmentThumb from "../components/custom/AttachmentThumb";
 import { useAppLanguage } from "../utils/translations";
+import { deletionNotice } from "../utils/retentionLabel";
 import { apiErrorMessage, localizeProgress } from "../utils/apiMessages";
 
 const SPEECH_LOCALES = { en: "en-US", ru: "ru-RU", de: "de-DE", fr: "fr-FR", es: "es-ES", pt: "pt-BR" };
@@ -347,15 +348,22 @@ export const VideoPage = () => {
         <X className="w-5 h-5" />
       </button>
       {isCompleted && hasVideo && !isProcessing && (
-        <button
-          onClick={handleExport}
-          className="video-export-btn video-export-btn--floating"
-          data-testid="export-button"
-          disabled={exporting}
-        >
-          <Download className="w-4 h-4" strokeWidth={2.4} />
-          <span>{exporting ? t("exporting") : t("exportBtn")}</span>
-        </button>
+        <div className="video-export-cluster">
+          <button
+            onClick={handleExport}
+            className="video-export-btn"
+            data-testid="export-button"
+            disabled={exporting}
+          >
+            <Download className="w-4 h-4" strokeWidth={2.4} />
+            <span>{exporting ? t("exporting") : t("exportBtn")}</span>
+          </button>
+          {!!project?.retention_days && (
+            <p className="video-storage-note" data-testid="plan-storage-note">
+              {t("planStorageNote", { n: project.retention_days })}
+            </p>
+          )}
+        </div>
       )}
 
       <div className="video-page-main">
@@ -398,6 +406,16 @@ export const VideoPage = () => {
                 data-testid="video-element"
               />
             </div>
+          )}
+          {isCompleted && hasVideo && !isProcessing && project?.deletes_at && (
+            <p className="deletion-notice video-deletion-notice" data-testid="deletion-notice">
+              {deletionNotice(project.deletes_at, t, currentLang)}
+            </p>
+          )}
+          {isCompleted && hasVideo && !isProcessing && !!project?.retention_days && (
+            <p className="video-storage-note-inline" data-testid="plan-storage-note-inline">
+              {t("planStorageNote", { n: project.retention_days })}
+            </p>
           )}
           {isCompleted && !isProcessing && Array.isArray(project?.edit_notes) && project.edit_notes.length > 0 && (
             <div className="video-edit-notes" data-testid="edit-notes">

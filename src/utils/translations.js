@@ -7,6 +7,7 @@ import extraFr from "../i18n/fr.js";
 import extraPt from "../i18n/pt.js";
 import landing from "../i18n/landing.js";
 import authStrings from "../i18n/auth.js";
+import retentionStrings from "../i18n/retention.js";
 
 // Translations for the app
 export const translations = {
@@ -683,6 +684,7 @@ const EXTRA = { en: extraEn, ru: extraRu, es: extraEs, de: extraDe, fr: extraFr,
 Object.keys(EXTRA).forEach((l) => { translations[l] = { ...(translations[l] || {}), ...EXTRA[l] }; });
 // Public landing / footer / info-page chrome (t126)
 Object.keys(landing).forEach((l) => { translations[l] = { ...(translations[l] || {}), ...landing[l], ...authStrings[l] }; });
+Object.keys(retentionStrings).forEach((l) => { translations[l] = { ...(translations[l] || {}), ...retentionStrings[l] }; });
 
 export const SUPPORTED_LANGS = ["en", "fr", "de", "pt", "es", "ru"];
 

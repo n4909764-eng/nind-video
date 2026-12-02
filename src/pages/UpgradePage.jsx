@@ -188,9 +188,10 @@ const UpgradePage = () => {
   const [checkoutLoading, setCheckoutLoading] = useState(null);
   // Starter intro price ($12.99 first month) for the first 300 first-time subscribers; server decides.
   const [starterIntro, setStarterIntro] = useState(null);
+  const [retention, setRetention] = useState({ free: 7, intro: 14, starter: 30, creator: 90 });
   useEffect(() => {
     let alive = true;
-    fetch(`${API}/subscription/offer`).then((r) => r.json()).then((d) => { if (alive) setStarterIntro(d?.starter_intro || null); }).catch(() => {});
+    fetch(`${API}/subscription/offer`).then((r) => r.json()).then((d) => { if (!alive) return; setStarterIntro(d?.starter_intro || null); if (d?.retention) setRetention((prev) => ({ ...prev, ...d.retention })); }).catch(() => {});
     return () => { alive = false; };
   }, []);
 
@@ -399,8 +400,8 @@ const UpgradePage = () => {
         t("starterFeature2"),
         t("starterFeature3"),
         t("starterFeature4"),
-        t("starterFeature5"),
       ],
+      retentionTier: "starter",
     },
     // Regular $20 Starter = same as Starter plus "No watermark". Shown as "Starter+" next to the intro card.
     starterplus: {
@@ -413,9 +414,9 @@ const UpgradePage = () => {
         t("starterFeature2"),
         t("starterFeature3"),
         t("starterFeature4"),
-        t("starterFeature5"),
         t("noWatermark"),
       ],
+      retentionTier: "starter",
     },
     pro: {
       name: t("creatorPlanName") || "Creator",
@@ -424,9 +425,9 @@ const UpgradePage = () => {
       credits: proCredits,
       features: [
         t("creatorFeature1"),
-        t("creatorFeature2"),
         t("creatorFeature3"),
       ],
+      retentionTier: "creator",
       hasCreditsDropdown: true,
     },
   };
@@ -435,6 +436,14 @@ const UpgradePage = () => {
     const isMonthly = billingCycle === "monthly";
     const price = isMonthly ? plan.monthlyPrice : plan.annualPrice;
     const promo = planKey === "starter" && isMonthly && !!starterIntro?.show;
+    const retentionDays = planKey === "starter" && promo
+      ? (retention.intro ?? 14)
+      : planKey === "pro"
+        ? (retention.creator ?? 90)
+        : (retention.starter ?? 30);
+    const features = planKey === "pro"
+      ? [plan.features[0], t("planRetention", { n: retentionDays }), ...plan.features.slice(1)]
+      : [...plan.features, t("planRetention", { n: retentionDays })];
 
     return (
       <div className="pricing-card" data-testid={`pricing-card-${planKey}`}>
@@ -512,7 +521,7 @@ const UpgradePage = () => {
             <p className="pricing-features-title">{t("includes")}</p>
             <div className="pricing-features-scroll">
               <ul className="pricing-features-list">
-                {plan.features.map((feature, idx) => (
+                {features.map((feature, idx) => (
                   <li
                     key={idx}
                     className={planKey === "pro" && idx === 0 ? "no-check" : ""}

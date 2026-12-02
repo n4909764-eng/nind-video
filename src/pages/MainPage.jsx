@@ -13,6 +13,7 @@ import LevelPicker, { loadLevel } from "../components/custom/LevelPicker";
 import AttachmentThumb from "../components/custom/AttachmentThumb";
 import ShowcasePlayer from "../components/custom/ShowcasePlayer";
 import { getTranslation, tr, getCurrentLang } from "../utils/translations";
+import { deletionNotice } from "../utils/retentionLabel";
 import { apiErrorMessage } from "../utils/apiMessages";
 
 const SPEECH_LOCALES = { en: "en-US", ru: "ru-RU", de: "de-DE", fr: "fr-FR", es: "es-ES", pt: "pt-BR" };
@@ -1843,10 +1844,10 @@ export const MainPage = () => {
                             </div>
                             
                             {/* Time ago - bottom left */}
-                            <div className="creation-time-ago">
-                              {video.status === 'generating' || video.status === 'processing' 
-                                ? '' 
-                                : getTimeAgo(video.created_at, video.completed_at)}
+                            <div className="creation-time-ago deletion-notice" data-testid={`deletion-notice-${video.id}`}>
+                              {video.status === 'generating' || video.status === 'processing' || video.status === 'pending'
+                                ? ''
+                                : (deletionNotice(video.deletes_at, t, currentLang || user?.language) || getTimeAgo(video.created_at, video.completed_at))}
                             </div>
                             
                             {/* Menu button - bottom right */}

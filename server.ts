@@ -17,6 +17,7 @@ import { CaptionStyle } from './captionStyle';
 import { burnWatermark } from './watermark';
 import { mountAdmin, visitorTracker } from './admin';
 import { startGoogleAuth, handleGoogleCallback, consumeGoogleTicket, authOrigin, mergeGoogleProfile, GoogleProfile } from './googleAuth';
+import { getRetentionSettings, setRetentionSettings, publicRetention, retentionDaysFor, applyRetentionPlanChange, annotateProject, isLiveProject, runRetentionCleanup, logCleanupCounts, liveFileNames, safeUploadPath, safeWorkDir, projectFileUrls, RetentionUser } from './retention';
 
 dotenv.config();
 
@@ -45,7 +46,7 @@ interface Project {
   prompt: string;
   format_id: string;
   language: string;
-  status: 'pending' | 'processing' | 'completed' | 'failed';
+  status: 'pending' | 'processing' | 'completed' | 'failed' | 'deleted';
   progress: number;
   progress_message: string;
   video_url?: string;
@@ -86,6 +87,7 @@ interface Project {
   watermarked?: boolean;       // delivered MP4 carries the moving nind watermark
   clean_video?: string;        // un-watermarked master, kept in work_<id>/ (never served directly)
   description?: string;
+  deleted_at?: string;         // retention cleanup (files gone; billing history kept)
 }
 
 interface User {
@@ -124,6 +126,7 @@ interface User {
   mod_blocked_until?: string;
   mod_flagged?: boolean;       // set after 10 violations: generation disabled until an admin clears it
   subscribed_at?: string;      // when the current subscription started (admin stats)
+  retention_grace_until?: string; // after a downgrade/expiry, don't wipe until this time
 }
 
 interface Database {
@@ -137,6 +140,8 @@ interface Database {
   whop_unmatched?: any[];                    // paid events we could not map to a user (manual review)
   starter_promo_count?: number;              // Starter intro ($12.99) first payments seen by webhook
   intro_settings?: { enabled: boolean; limit: number; updated_at?: string }; // admin: Starter intro on/off + limit
+  retention_settings?: { free: number; intro: number; starter: number; creator: number; grace_days: number; updated_at?: string };
+  retention_live_at?: string;
   whop_topups?: Record<string, { user_id: string; credits: number; created_at: string }>;
   support_requests?: SupportRequest[];
   sessions?: Record<string, SessionRec>;     // sha256(token) -> session
@@ -291,6 +296,22 @@ function backupDb() {
 setTimeout(backupDb, 30_000).unref?.();
 setInterval(backupDb, 6 * 3600_000).unref?.();
 
+function runVideoRetentionJob(phase: string) {
+  try {
+    const hadLiveAt = !!(db as any).retention_live_at;
+    const dry = runRetentionCleanup({ db: db as any, uploadsDir: UPLOADS_DIR, dryRun: true });
+    logCleanupCounts(phase, dry, true);
+    const real = runRetentionCleanup({ db: db as any, uploadsDir: UPLOADS_DIR, dryRun: false });
+    logCleanupCounts(phase, real, false);
+    const wroteLiveAt = !hadLiveAt && !!(db as any).retention_live_at;
+    if (wroteLiveAt || real.expired_projects || real.parts_removed || real.orphan_work_removed || real.stale_chunks) saveDb();
+  } catch (e: any) {
+    console.error('[retention] cleanup failed:', e?.message);
+  }
+}
+setTimeout(() => runVideoRetentionJob('startup'), 20_000).unref?.();
+setInterval(() => runVideoRetentionJob('daily'), 24 * 3600_000).unref?.();
+
 /** Atomic write: a crash mid-write never leaves a half-written db.json. */
 function saveDb() {
   try {
@@ -393,6 +414,10 @@ mountAdmin(app, {
   intro: {
     get: () => ({ ...starterPromoState(), price: STARTER_INTRO.price, regular: STARTER_INTRO.regular }),
     set: updateIntroSettings,
+  },
+  retention: {
+    get: () => getRetentionSettings(db),
+    set: (patch) => setRetentionSettings(db, patch),
   },
 });
 app.use(visitorTracker({ getDb: () => db as any, saveDb, sessionUserId: (req) => sessionUser(req)?.user_id }));
@@ -613,6 +638,7 @@ function publicUser(user: User, extra: Record<string, unknown> = {}) {
   return {
     ...rest,
     is_creator: isCreator(user),
+    retention_days: retentionDaysFor(user, getRetentionSettings(db)),
     picture: picture || undefined,
     avatar: user.avatar || picture || DEFAULT_AVATAR,
     ...extra,
@@ -982,14 +1008,32 @@ app.post('/api/auth/logout', (req: Request, res: Response) => {
   res.json({ success: true, message: 'Logged out' });
 });
 
-/** Removes a project's rendered files and its work folder. */
+/** Removes a project's rendered files and its work folder. Skips files still used by another live project. */
 function removeProjectFiles(p: Project) {
-  const files = [p.video_url, p.poster_url, p.audio_url, p.source_video_url, ...(p.product_images || [])]
-    .filter((u): u is string => typeof u === 'string' && u.startsWith('/api/uploads/'))
-    .map((u) => path.resolve(UPLOADS_DIR, path.basename(u)));
-  for (const f of files) { try { if (f.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(f)) fs.unlinkSync(f); } catch (_) {} }
-  try { fs.rmSync(path.join(UPLOADS_DIR, `work_${path.basename(p.id)}`), { recursive: true, force: true }); } catch (_) {}
-  try { fs.rmSync(path.join(UPLOADS_DIR, `voiceover_${path.basename(p.id)}.mp3`), { force: true }); } catch (_) {}
+  const root = path.resolve(UPLOADS_DIR);
+  const keep = liveFileNames(db as any, p.id);
+  for (const u of projectFileUrls(p)) {
+    const dest = safeUploadPath(UPLOADS_DIR, u);
+    if (!dest || keep.has(path.basename(dest))) continue;
+    try { if (dest.startsWith(root + path.sep) && fs.existsSync(dest) && !fs.lstatSync(dest).isSymbolicLink()) fs.unlinkSync(dest); } catch (_) {}
+  }
+  const work = safeWorkDir(UPLOADS_DIR, p.id);
+  if (work) { try { fs.rmSync(work, { recursive: true, force: true }); } catch (_) {} }
+  const voice = safeUploadPath(UPLOADS_DIR, `voiceover_${path.basename(p.id)}.mp3`);
+  if (voice && !keep.has(path.basename(voice))) {
+    try { if (fs.existsSync(voice) && !fs.lstatSync(voice).isSymbolicLink()) fs.unlinkSync(voice); } catch (_) {}
+  }
+}
+
+function presentProject(p: Project, user?: User) {
+  const liveAt = Date.parse(db.retention_live_at || '') || undefined;
+  return annotateProject(p, user, getRetentionSettings(db), Date.now(), Number.isFinite(liveAt) ? liveAt : undefined);
+}
+
+function liveUserProjects(userId: string): Project[] {
+  return Object.values(db.projects)
+    .filter((p) => p.user_id === userId && isLiveProject(p))
+    .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 }
 
 // Account deletion: user, sessions, videos and their files.
@@ -1266,11 +1310,11 @@ app.post('/api/video/generate', async (req: Request, res: Response) => {
 // Get Video Project
 app.get('/api/video/:id', (req: Request, res: Response) => {
   const project = db.projects[req.params.id];
-  if (!project) {
+  if (!project || !isLiveProject(project)) {
     return res.status(404).json({ error: 'Project not found' });
   }
   const me = sessionUser(req);
-  if (me && project.user_id === me.user_id) return res.json(project);
+  if (me && project.user_id === me.user_id) return res.json(presentProject(project, me));
   // shared link: the video itself, not the owner's account data / edit internals
   const { source_state: _s, cost_breakdown: _c, user_id: _u, credits_reserved: _r, edit_notes: _n, ...pub } = project;
   res.json(pub);
@@ -1280,7 +1324,7 @@ function ownProject(req: Request, res: Response): { user: User; project: Project
   const user = requireUser(req, res);
   if (!user) return undefined;
   const project = db.projects[req.params.id];
-  if (!project || project.user_id !== user.user_id) { res.status(404).json({ error: 'Project not found' }); return undefined; }
+  if (!project || project.user_id !== user.user_id || !isLiveProject(project)) { res.status(404).json({ error: 'Project not found' }); return undefined; }
   return { user, project };
 }
 
@@ -1374,10 +1418,8 @@ app.post('/api/video/:id/export', (req: Request, res: Response) => {
 app.get('/api/videos', (req: Request, res: Response) => {
   const me = requireUser(req, res);
   if (!me) return;
-  const list = Object.values(db.projects).filter((p) => p.user_id === me.user_id).sort(
-    (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
-  );
-  res.json({ projects: list });
+  const list = liveUserProjects(me.user_id).map((p) => presentProject(p, me));
+  res.json({ projects: list, retention_days: retentionDaysFor(me, getRetentionSettings(db)) });
 });
 
 app.get('/api/videos/user/:userId', (req: Request, res: Response) => {
@@ -1385,10 +1427,8 @@ app.get('/api/videos/user/:userId', (req: Request, res: Response) => {
   if (!me) return;
   if (req.params.userId !== me.user_id) return res.status(403).json({ error: 'forbidden' });
   const userId = me.user_id;
-  const list = Object.values(db.projects)
-    .filter((p) => p.user_id === userId)
-    .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
-  res.json({ projects: list });
+  const list = liveUserProjects(userId).map((p) => presentProject(p, me));
+  res.json({ projects: list, retention_days: retentionDaysFor(me, getRetentionSettings(db)) });
 });
 
 app.patch('/api/videos/:id', (req: Request, res: Response) => {
@@ -1549,10 +1589,19 @@ function grantSubscriptionPeriod(user: User, plan: PlanDef) {
   user.plan_credits = plan.credits;
 }
 
-function activateSubscription(user: User, plan: PlanDef, membershipId?: string | null) {
-  user.plan = plan.tier === 'starter' ? 'starter' : 'pro';
+function activateSubscription(user: User, plan: PlanDef, membershipId?: string | null, opts?: { intro_period?: boolean }) {
+  const intro = opts && 'intro_period' in opts ? !!opts.intro_period : !!user.intro_period;
+  const after: RetentionUser = {
+    plan: plan.tier === 'starter' ? 'starter' : 'pro',
+    plan_key: plan.key,
+    subscription_status: 'active',
+    intro_period: intro,
+  };
+  applyRetentionPlanChange(user, after, getRetentionSettings(db));
+  user.plan = after.plan;
   user.plan_key = plan.key;
   user.billing_cycle = plan.cycle;
+  user.intro_period = intro;
   if (user.subscription_status !== 'active' && user.subscription_status !== 'trialing') user.subscribed_at = new Date().toISOString();
   user.subscription_status = 'active';
   user.cancel_at_period_end = false;
@@ -1561,6 +1610,7 @@ function activateSubscription(user: User, plan: PlanDef, membershipId?: string |
 }
 
 function downgradeToFree(user: User, reason: string) {
+  applyRetentionPlanChange(user, { plan: 'free', subscription_status: reason, intro_period: false, plan_key: undefined }, getRetentionSettings(db));
   user.credits = Math.max(0, (user.credits || 0) - (user.sub_credits || 0));
   user.sub_credits = 0;
   user.plan = 'free';
@@ -1569,6 +1619,7 @@ function downgradeToFree(user: User, reason: string) {
   user.plan_credits = undefined;
   user.next_credit_at = undefined;
   user.cancel_at_period_end = false;
+  user.intro_period = false;
 }
 
 function findWhopUser(d: any): User | undefined {
@@ -1619,8 +1670,8 @@ function processWhopEvent(evt: any): string {
     // Its later renewals ($20, same Whop price) are regular Starter payments.
     const promoUsed = isIntroVariant(pick.variant(d)) && !user.starter_promo_used;
     if (promoUsed) { user.starter_promo_used = true; db.starter_promo_count = (db.starter_promo_count || 0) + 1; }
-    user.intro_period = promoUsed; // the $12.99 month keeps the watermark; any later $20+ payment lifts it
-    activateSubscription(user, plan, pick.membership(d));
+    // the $12.99 month keeps the watermark; any later $20+ payment lifts it
+    activateSubscription(user, plan, pick.membership(d), { intro_period: promoUsed });
     if (d.user_id || d.user?.id) user.whop_user_id = d.user_id || d.user?.id;
     grantSubscriptionPeriod(user, plan);
     const now = Date.now();
@@ -1697,6 +1748,7 @@ app.get('/api/subscription/plans', (_req: Request, res: Response) => {
   res.json({
     plans: PLANS.map(({ key, tier, name, credits, cycle, price }) => ({ key, tier, name, credits, cycle, price })),
     topups: TOPUPS.map(({ credits, price }) => ({ credits, price })),
+    retention: publicRetention(getRetentionSettings(db)),
   });
 });
 
@@ -1706,7 +1758,11 @@ app.get('/api/subscription/offer', (req: Request, res: Response) => {
   const user = sessionUser(req);
   const introActive = starterPromoState().active;
   const eligible = starterPromoEligible(user);
-  res.json({ introActive, starter_intro: { active: introActive, eligible, show: introActive && eligible, price: STARTER_INTRO.price, regular: STARTER_INTRO.regular } });
+  res.json({
+    introActive,
+    starter_intro: { active: introActive, eligible, show: introActive && eligible, price: STARTER_INTRO.price, regular: STARTER_INTRO.regular },
+    retention: publicRetention(getRetentionSettings(db)),
+  });
 });
 
 // Body: { user_id, tier: 'starter'|'creator', credits?: 3000|6000|9000, cycle: 'monthly'|'annually' }

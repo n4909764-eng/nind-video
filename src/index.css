@@ -8655,6 +8655,8 @@ body {
 
 .video-stack {
   display: flex;
+  flex-direction: column;
+  align-items: center;
   justify-content: center;
   width: 100%;
 }
@@ -9530,4 +9532,60 @@ body {
 }
 @media (max-width: 640px) {
   .footer-bottom .lang-pill-menu, .info-copy-row .lang-pill-menu { left: 50%; right: auto; transform: translateX(-50%); animation-name: langPillUpCenter; }
+}
+
+
+/* ===== t131: video retention notices ===== */
+.creation-time-ago.deletion-notice {
+  color: #ff3b30;
+  font-weight: 600;
+  max-width: calc(100% - 52px);
+  line-height: 1.25;
+  white-space: normal;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.75);
+  background: rgba(0, 0, 0, 0.58);
+  padding: 3px 7px;
+  border-radius: 7px;
+}
+.deletion-notice,
+.video-deletion-notice {
+  color: #ff3b30;
+  font-weight: 600;
+}
+.video-deletion-notice {
+  margin: 10px 0 0;
+  text-align: center;
+  font-size: 14px;
+  line-height: 1.3;
+}
+.video-export-cluster {
+  position: fixed;
+  top: 18px;
+  right: 18px;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  max-width: min(230px, calc(100vw - 100px));
+}
+.video-storage-note {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.3;
+  color: rgba(255, 255, 255, 0.62);
+  text-align: right;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7);
+}
+
+.video-storage-note-inline {
+  margin: 6px 0 0;
+  text-align: center;
+  font-size: 12px;
+  line-height: 1.35;
+  color: rgba(255, 255, 255, 0.55);
+  max-width: 260px;
+}
+@media (max-width: 700px) {
+  .video-storage-note { display: none; }
 }

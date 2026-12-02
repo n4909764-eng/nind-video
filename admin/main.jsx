@@ -370,6 +370,65 @@ function ProfitCard({ fin, period }) {
   );
 }
 
+
+function RetentionCard() {
+  const [st, setSt] = useState(null);
+  const [form, setForm] = useState({ free: "", intro: "", starter: "", creator: "", grace_days: "" });
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const apply = (r) => {
+    setSt(r);
+    setForm({ free: String(r.free), intro: String(r.intro), starter: String(r.starter), creator: String(r.creator), grace_days: String(r.grace_days) });
+  };
+  useEffect(() => {
+    api("retention").then(apply).catch(() => setErr("Could not load"));
+  }, []);
+  const save = async () => {
+    setBusy(true); setErr("");
+    const patch = {};
+    for (const k of ["free", "intro", "starter", "creator", "grace_days"]) {
+      const n = Number(form[k]);
+      if (!Number.isFinite(n)) { setErr("Enter whole numbers of days"); setBusy(false); return; }
+      patch[k] = n;
+    }
+    try { apply(await api("retention", { method: "POST", body: JSON.stringify(patch) })); }
+    catch (e) { setErr("Could not save"); }
+    finally { setBusy(false); }
+  };
+  if (!st) return <div className="intro-card" data-testid="adm-retention">{err || "Loading..."}</div>;
+  const dirty = ["free", "intro", "starter", "creator", "grace_days"].some((k) => form[k] !== String(st[k]));
+  const fields = [
+    ["free", "Free"],
+    ["intro", "Starter $12.99 intro"],
+    ["starter", "Starter / Starter+"],
+    ["creator", "Creator"],
+    ["grace_days", "Grace after downgrade"],
+  ];
+  return (
+    <div className="intro-card" data-testid="adm-retention">
+      <div className="intro-head">
+        <div>
+          <div className="intro-title">Video retention</div>
+          <div className="intro-sub">How many days a finished video stays on the server, counted from the day it was created. After a plan downgrade or expiry, nothing is deleted for the grace period (at least 3 days).</div>
+        </div>
+      </div>
+      <div className="retention-grid">
+        {fields.map(([k, label]) => (
+          <label className="intro-limit" key={k}>
+            <span>{label}</span>
+            <input inputMode="numeric" value={form[k]} onChange={(e) => setForm({ ...form, [k]: e.target.value.replace(/[^0-9]/g, "").slice(0, 4) })} data-testid={`adm-retention-${k}`} />
+            <span className="retention-unit">days</span>
+          </label>
+        ))}
+      </div>
+      <div className="intro-row">
+        {dirty && <button className="intro-btn dark" disabled={busy} onClick={save} data-testid="adm-retention-save">Save</button>}
+      </div>
+      {err && <div className="intro-err">{err}</div>}
+    </div>
+  );
+}
+
 function FinanceTab({ fin, period }) {
   if (!fin) return <div className="loading">Loading...</div>;
   const delta = fin.prev_revenue == null ? null : fin.prev_revenue === 0 ? (fin.revenue > 0 ? "new" : null) : ((fin.revenue - fin.prev_revenue) / fin.prev_revenue) * 100;
@@ -384,6 +443,7 @@ function FinanceTab({ fin, period }) {
   return (
     <>
       <IntroCard />
+      <RetentionCard />
       <div className="fin-grid">
         {cards.map((c) => (
           <div className="fin-card" key={c.k} data-testid="adm-fin-card">

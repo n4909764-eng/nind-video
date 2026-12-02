@@ -150,6 +150,10 @@ input { font: inherit; }
 .intro-btn.ghost { background: #EAEAEE; color: #111; }
 .intro-btn:disabled { opacity: .5; cursor: default; }
 .intro-err { margin-top: 8px; font-size: 13px; color: #C0352B; }
+.retention-grid { margin-top: 14px; display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px 16px; }
+.retention-grid .intro-limit { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.retention-grid .intro-limit span { flex: 1 1 100%; }
+.retention-unit { font-size: 12px; color: rgba(0,0,0,.45); }
 .fin-chart .chart { margin-left: -6px; }
 .plist { display: flex; flex-direction: column; }
 .prow { display: flex; gap: 12px; padding: 12px 2px; border-bottom: 1px solid #F0F0F2; }
