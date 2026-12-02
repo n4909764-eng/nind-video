@@ -17,7 +17,7 @@ import { CaptionStyle } from './captionStyle';
 import { burnWatermark } from './watermark';
 import { mountAdmin, visitorTracker } from './admin';
 import { startGoogleAuth, handleGoogleCallback, consumeGoogleTicket, authOrigin, mergeGoogleProfile, GoogleProfile } from './googleAuth';
-import { getRetentionSettings, setRetentionSettings, publicRetention, retentionDaysFor, applyRetentionPlanChange, annotateProject, isLiveProject, runRetentionCleanup, logCleanupCounts, liveFileNames, safeUploadPath, safeWorkDir, projectFileUrls, RetentionUser } from './retention';
+import { getRetentionSettings, setRetentionSettings, publicRetention, retentionDaysFor, applyRetentionPlanChange, annotateProject, isLiveProject, runRetentionCleanup, logCleanupCounts, liveFileNames, safeUploadPath, safeWorkDir, projectFileUrls, copyWorkDirSafe, expireProject, RetentionUser } from './retention';
 
 dotenv.config();
 
@@ -64,6 +64,7 @@ interface Project {
   product_images?: string[];
   subtitle_style?: string;
   modified_from?: string;
+  replaced_by?: string;      // live successor after a successful edit
   title?: string;
   words?: any[];
   cost_usd?: number;
@@ -713,7 +714,7 @@ function recoverInterruptedJobs() {
 recoverInterruptedJobs();
 
 // Video Generation Worker
-async function processVideoGeneration(projectId: string, isModification = false, modificationPrompt = '', budgetUsd?: number, editAttachments: string[] = []) {
+async function processVideoGeneration(projectId: string, isModification = false, modificationPrompt = '', budgetUsd?: number, editAttachments: string[] = [], opts?: { stub?: string }) {
   const project = db.projects[projectId];
   if (!project) return;
   const workDir = path.join(UPLOADS_DIR, `work_${projectId}`);
@@ -742,8 +743,36 @@ async function processVideoGeneration(projectId: string, isModification = false,
       .map(toLocal)
       .filter((p) => p.startsWith(UPLOADS_DIR) && fs.existsSync(p));
     let audioFile = '';
+    let handled = false;
 
-    if (project.kind === 'source' && !isModification) {
+    if (isModification && testHooksEnabled() && opts?.stub === 'copy') {
+      // Local $0 test hook: copy the predecessor's files, no paid APIs.
+      const pred = project.modified_from ? db.projects[project.modified_from] : undefined;
+      updateProgress(20, 'Applying edits to video...');
+      await new Promise((r) => setTimeout(r, 2500));
+      const predVideo = pred?.video_url ? safeUploadPath(UPLOADS_DIR, pred.video_url) : null;
+      const predPoster = pred?.poster_url ? safeUploadPath(UPLOADS_DIR, pred.poster_url) : null;
+      if (predVideo && fs.existsSync(predVideo)) fs.copyFileSync(predVideo, outVideo);
+      else {
+        const { execFileSync } = await import('child_process');
+        execFileSync('ffmpeg', ['-y', '-f', 'lavfi', '-i', 'color=c=black:s=720x1280:d=1', '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo', '-t', '1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', outVideo], { stdio: 'ignore' });
+      }
+      if (predPoster && fs.existsSync(predPoster)) fs.copyFileSync(predPoster, outPoster);
+      else {
+        const { execFileSync } = await import('child_process');
+        execFileSync('ffmpeg', ['-y', '-i', outVideo, '-frames:v', '1', '-q:v', '3', outPoster], { stdio: 'ignore' });
+      }
+      project.title = pred?.title || project.title;
+      project.aspect = pred?.aspect || project.aspect;
+      project.duration = pred?.duration || project.duration;
+      project.watermarked = false;
+      project.clean_video = undefined;
+      handled = true;
+    }
+
+    if (handled) {
+      // test stub already wrote the output files
+    } else if (project.kind === 'source' && !isModification) {
       // user's own footage: real editing on top of it
       const src = project.source_video_url ? toLocal(project.source_video_url) : '';
       if (!src || !src.startsWith(UPLOADS_DIR) || !fs.existsSync(src)) throw new Error('Uploaded video not found — please upload it again.');
@@ -818,7 +847,7 @@ async function processVideoGeneration(projectId: string, isModification = false,
     // Free users and the $12.99 intro month: burn the moving nind watermark into the delivered file.
     // The clean master stays in work_<id>/ so an upgrade can swap it in later (liftWatermarks).
     const owner = project.user_id ? db.users[project.user_id] : undefined;
-    if (needsWatermark(owner) && fs.existsSync(outVideo)) {
+    if (!handled && needsWatermark(owner) && fs.existsSync(outVideo)) {
       updateProgress(99, ru ? 'Финальная обработка…' : 'Finishing…');
       const master = path.join(workDir, `clean_${finalVideoName}`);
       fs.renameSync(outVideo, master);
@@ -843,6 +872,9 @@ async function processVideoGeneration(projectId: string, isModification = false,
     project.completed_at = new Date().toISOString();
     project.updated_at = project.completed_at;
     saveDb();
+    if (isModification && project.modified_from && project.modified_from !== project.id) {
+      retireReplacedProject(project.modified_from, project.id);
+    }
   } catch (err: any) {
     console.error(`Error in video generation for ${projectId}:`, err);
     // API money already spent is still charged (real cost only)
@@ -1030,9 +1062,65 @@ function presentProject(p: Project, user?: User) {
   return annotateProject(p, user, getRetentionSettings(db), Date.now(), Number.isFinite(liveAt) ? liveAt : undefined);
 }
 
+function testHooksEnabled(): boolean {
+  const httpsDeploy = /^https:\/\//i.test(process.env.PUBLIC_URL || '');
+  return !httpsDeploy && process.env.NIND_TEST_HOOKS === '1';
+}
+
+function cloneJson<T>(v: T): T {
+  if (v == null) return v;
+  return JSON.parse(JSON.stringify(v));
+}
+
+function rewriteWorkPaths(value: unknown, oldId: string, newId: string): unknown {
+  const from = `work_${oldId}`;
+  const to = `work_${newId}`;
+  if (typeof value === 'string') return value.includes(from) ? value.split(from).join(to) : value;
+  if (Array.isArray(value)) return value.map((x) => rewriteWorkPaths(x, oldId, newId));
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) out[k] = rewriteWorkPaths(v, oldId, newId);
+    return out;
+  }
+  return value;
+}
+
+/** Follow replaced_by when the requested id was retired after a successful edit. */
+function resolveLiveProject(id: string): Project | undefined {
+  let p = db.projects[id];
+  const seen = new Set<string>();
+  while (p && !isLiveProject(p) && p.replaced_by && !seen.has(p.id)) {
+    seen.add(p.id);
+    p = db.projects[p.replaced_by];
+  }
+  return p && isLiveProject(p) ? p : undefined;
+}
+
+function hasLiveSuccessor(id: string): boolean {
+  return Object.values(db.projects).some((p) => isLiveProject(p) && p.modified_from === id && p.id !== id && p.status !== 'failed');
+}
+
+/** After a successful edit: drop the old version's files (shared assets kept) and mark it deleted. Billing fields stay. */
+function retireReplacedProject(oldId: string, newId: string) {
+  if (!oldId || !newId || oldId === newId) return;
+  const old = db.projects[oldId];
+  const newer = db.projects[newId];
+  if (!old || !isLiveProject(old) || !newer || newer.status !== 'completed') return;
+  old.replaced_by = newId;
+  const result = expireProject(old, db as any, UPLOADS_DIR, false);
+  console.log(`[retention] retired predecessor: files=${result.files} shared=${result.shared}`);
+  saveDb();
+}
+
 function liveUserProjects(userId: string): Project[] {
   return Object.values(db.projects)
-    .filter((p) => p.user_id === userId && isLiveProject(p))
+    .filter((p) => {
+      if (p.user_id !== userId || !isLiveProject(p)) return false;
+      // A failed edit must not hide or replace the original; omit it from the library.
+      if (p.status === 'failed' && p.modified_from && p.modified_from !== p.id && isLiveProject(db.projects[p.modified_from])) return false;
+      if (hasLiveSuccessor(p.id)) return false;
+      return true;
+    })
     .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 }
 
@@ -1309,8 +1397,8 @@ app.post('/api/video/generate', async (req: Request, res: Response) => {
 
 // Get Video Project
 app.get('/api/video/:id', (req: Request, res: Response) => {
-  const project = db.projects[req.params.id];
-  if (!project || !isLiveProject(project)) {
+  const project = resolveLiveProject(req.params.id);
+  if (!project) {
     return res.status(404).json({ error: 'Project not found' });
   }
   const me = sessionUser(req);
@@ -1323,12 +1411,12 @@ app.get('/api/video/:id', (req: Request, res: Response) => {
 function ownProject(req: Request, res: Response): { user: User; project: Project } | undefined {
   const user = requireUser(req, res);
   if (!user) return undefined;
-  const project = db.projects[req.params.id];
-  if (!project || project.user_id !== user.user_id || !isLiveProject(project)) { res.status(404).json({ error: 'Project not found' }); return undefined; }
+  const project = resolveLiveProject(req.params.id);
+  if (!project || project.user_id !== user.user_id) { res.status(404).json({ error: 'Project not found' }); return undefined; }
   return { user, project };
 }
 
-// Modify Video Project
+// Modify Video Project — always creates a NEW version; the old one is retired only after success.
 app.post('/api/video/:id/modify', async (req: Request, res: Response) => {
   const own = ownProject(req, res);
   if (!own) return;
@@ -1336,51 +1424,38 @@ app.post('/api/video/:id/modify', async (req: Request, res: Response) => {
   if (!rateOk(`gen:${own.user.user_id}`, 20, 60 * 60_000)) {
     return res.status(429).json({ error: 'rate_limited', message: 'Too many edits in the last hour. Please wait a bit.' });
   }
+  if (original.status === 'processing' || original.status === 'pending' || hasLiveSuccessor(original.id)) {
+    return res.status(409).json({ error: 'busy', message: 'This video is still being processed.' });
+  }
+  if (activeJobsOf(own.user.user_id) >= MAX_JOBS_PER_USER) {
+    return res.status(429).json({ error: 'busy', message: `You already have ${MAX_JOBS_PER_USER} videos rendering. Wait for one to finish.` });
+  }
 
   const newPrompt = req.body.prompt || original.prompt;
   if (typeof newPrompt !== 'string' || newPrompt.length > 4000) return res.status(400).json({ error: 'Prompt is too long (max 4000 characters).' });
   const attachments = req.body.attachments || [];
-  if (original.status === 'processing' || original.status === 'pending') {
-    return res.status(409).json({ error: 'busy', message: 'This video is still being processed.' });
-  }
   // Content policy before anything is reserved (the await below must not race a second edit)
   if (!(await promptAllowed(own.user, newPrompt, res, 'edit'))) return;
-  if (req.body.language) {
-    original.language = req.body.language;
+  if ((original.status as string) === 'processing' || (original.status as string) === 'pending' || hasLiveSuccessor(original.id)) {
+    return res.status(409).json({ error: 'busy', message: 'This video is still being processed.' });
   }
-  const isRussian = String(original.language || 'en').toLowerCase().startsWith('ru');
 
-  // Edits are charged by real API cost too ($0.01 = 1 credit) when they finish.
-  let editBudget = 0.3;
+  const lang = typeof req.body.language === 'string' && req.body.language ? req.body.language : original.language;
+  const isRussian = String(lang || 'en').toLowerCase().startsWith('ru');
   const targetUser = own.user;
-  if (targetUser) {
-    if ((original.status as string) === "processing" || (original.status as string) === "pending") { // may have changed during the moderation await
-      return res.status(409).json({ error: 'busy', message: 'This video is still being processed.' });
-    }
-    const available = availableCredits(targetUser);
-    if (available < MIN_EDIT_CREDITS) {
-      return res.status(402).json({
-        error: 'Insufficient credits',
-        message: isRussian
-          ? `Недостаточно кредитов для правок: нужно минимум ${MIN_EDIT_CREDITS}, доступно ${available}.`
-          : `Not enough credits to edit: at least ${MIN_EDIT_CREDITS} needed, you have ${available}.`,
-        required: MIN_EDIT_CREDITS,
-        current: available,
-      });
-    }
-    original.user_id = targetUser.user_id;
-    if (original.level === 'high' && !isCreator(targetUser)) original.level = 'default'; // High is Creator-only
-    original.credits_reserved = Math.min(available, original.format === 'long' ? 1000 : 100);
-    // long videos: a re-voice / re-render of many scenes costs more than a short edit
-    editBudget = budgetFor(available, original.format === 'long' ? Math.max(1.0, ((original.duration || original.target_seconds || 600) / 60) * 0.2) : 1.0);
+  const available = availableCredits(targetUser);
+  if (available < MIN_EDIT_CREDITS) {
+    return res.status(402).json({
+      error: 'Insufficient credits',
+      message: isRussian
+        ? `Недостаточно кредитов для правок: нужно минимум ${MIN_EDIT_CREDITS}, доступно ${available}.`
+        : `Not enough credits to edit: at least ${MIN_EDIT_CREDITS} needed, you have ${available}.`,
+      required: MIN_EDIT_CREDITS,
+      current: available,
+    });
   }
 
-  original.prompt = newPrompt;
-  original.status = 'processing';
-  original.progress = 5;
-  original.progress_message = isRussian ? 'Применяем правки к видео...' : 'Applying edits to video...';
-  original.modified_from = original.id;
-  original.updated_at = new Date().toISOString();
+  let editBudget = budgetFor(available, original.format === 'long' ? Math.max(1.0, ((original.duration || original.target_seconds || 600) / 60) * 0.2) : 1.0);
 
   let editFiles: string[] = [];
   if (Array.isArray(attachments) && attachments.length > 0) {
@@ -1388,16 +1463,70 @@ app.post('/api/video/:id/modify', async (req: Request, res: Response) => {
     editFiles = urls.map((u: string) => path.resolve(__dirname, u.replace(/^https?:\/\/[^/]+/, '').replace(/^\/api\//, '').replace(/^\//, '')))
       .filter((p: string) => p.startsWith(UPLOADS_DIR) && fs.existsSync(p) && /\.(png|jpe?g|webp|heic)$/i.test(p));
   }
-  original.edit_notes = undefined;
-  original.error_message = undefined;
 
+  const projectId = `proj_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+  const now = new Date().toISOString();
+  const scenes = rewriteWorkPaths(cloneJson(original.scenes), original.id, projectId) as Project['scenes'];
+  const words = rewriteWorkPaths(cloneJson(original.words), original.id, projectId) as Project['words'];
+  const sourceState = rewriteWorkPaths(cloneJson(original.source_state), original.id, projectId) as Project['source_state'];
+  const style = rewriteWorkPaths(cloneJson(original.style), original.id, projectId) as Project['style'];
+  const chapters = rewriteWorkPaths(cloneJson(original.chapters), original.id, projectId) as Project['chapters'];
+  const productImages = cloneJson(original.product_images);
+
+  const level = (original.level === 'high' && !isCreator(targetUser)) ? 'default' : original.level;
+  const newProject: Project = {
+    id: projectId,
+    user_id: targetUser.user_id,
+    prompt: newPrompt,
+    format_id: original.format_id,
+    language: lang || original.language,
+    status: 'pending',
+    progress: 5,
+    progress_message: isRussian ? 'Применяем правки к видео...' : 'Applying edits to video...',
+    created_at: now,
+    updated_at: now,
+    source_video_url: original.source_video_url,
+    logo_url: original.logo_url,
+    product_images: productImages,
+    subtitle_style: original.subtitle_style,
+    modified_from: original.id,
+    title: original.title,
+    words,
+    scenes,
+    full_script: original.full_script,
+    level,
+    style,
+    kind: original.kind,
+    source_state: sourceState,
+    voice: original.voice,
+    format: original.format,
+    aspect: original.aspect,
+    target_seconds: original.target_seconds,
+    format_reason: original.format_reason,
+    duration: original.duration,
+    chapters,
+    description: original.description,
+    credits_reserved: Math.min(available, original.format === 'long' ? 1000 : 100),
+    cost_usd: 0,
+    credits_charged: 0,
+  };
+
+  copyWorkDirSafe(UPLOADS_DIR, original.id, projectId);
+  db.projects[projectId] = newProject;
   saveDb();
 
-  enqueueJob(() => processVideoGeneration(original.id, true, newPrompt, editBudget, editFiles));
+  const stub = testHooksEnabled() && req.body?.test_stub === 'copy' ? 'copy' : undefined;
+  enqueueJob(() => processVideoGeneration(projectId, true, newPrompt, editBudget, editFiles, stub ? { stub } : undefined));
+
+  if (stub) {
+    // Hold the HTTP response so the client can paint the optimistic card first.
+    await new Promise((r) => setTimeout(r, 1500));
+  }
 
   res.json({
-    ...original,
-    remaining_credits: targetUser?.credits,
+    ...presentProject(newProject, targetUser),
+    remaining_credits: targetUser.credits,
+    available_credits: availableCredits(targetUser),
   });
 });
 

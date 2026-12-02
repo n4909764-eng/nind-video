@@ -7,6 +7,7 @@ import AttachmentThumb from "../components/custom/AttachmentThumb";
 import { useAppLanguage } from "../utils/translations";
 import { deletionNotice } from "../utils/retentionLabel";
 import { apiErrorMessage, localizeProgress } from "../utils/apiMessages";
+import { startPendingEdit } from "../utils/editRequest";
 
 const SPEECH_LOCALES = { en: "en-US", ru: "ru-RU", de: "de-DE", fr: "fr-FR", es: "es-ES", pt: "pt-BR" };
 
@@ -80,6 +81,10 @@ export const VideoPage = () => {
   const fetchProject = useCallback(async () => {
     try {
       const response = await axios.get(`${API}/video/${id}`);
+      if (response.data?.id && response.data.id !== id) {
+        navigate(`/video/${response.data.id}`, { replace: true });
+        return;
+      }
       setProject(response.data);
       setIsLoading(false);
       if (response.data.status === "pending" || response.data.status === "processing") {
@@ -93,7 +98,7 @@ export const VideoPage = () => {
       setError("projectNotFound");
       setIsLoading(false);
     }
-  }, [id]);
+  }, [id, navigate]);
 
   useEffect(() => {
     fetchProject();
@@ -253,8 +258,9 @@ export const VideoPage = () => {
     }
   };
 
-  // Modify EXISTING video in-place without navigating away
-  const handleEditSubmit = async () => {
+  // Start the edit at once, then jump to My creations with an optimistic
+  // progress card. Do not wait for the server: MainPage watches the request store.
+  const handleEditSubmit = () => {
     const text = editPrompt.trim();
     const anyUploading = attachments.some((a) => a.uploading);
     if ((!text && attachments.length === 0) || anyUploading || submittingEdit) return;
@@ -265,40 +271,17 @@ export const VideoPage = () => {
       setIsListening(false);
     }
 
-    try {
-      // Send modification request for THIS video
-      const r = await axios.post(`${API}/video/${id}/modify`, {
-        prompt: text,
-        language: currentLang,
-        attachments: attachments.map((a) => ({
-          uploadedUrl: a.uploadedUrl,
-          type: a.type,
-        })),
-      });
-
-      // Clear input and attachments
-      setEditPrompt("");
-      setAttachments([]);
-
-      // Set project immediately to processing state so progress ring appears right here
-      setProject({
-        ...project,
-        status: "processing",
-        progress: 5,
-        progress_message: t("applyingEdits"),
-      });
-
-      toast.success(t("editRequestReceived"));
-
-      // Start polling project status until completion
-      if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
-      pollTimerRef.current = setTimeout(fetchProject, 1500);
-    } catch (e) {
-      console.error("modify failed:", e);
-      toast.error(apiErrorMessage(e, "editFailed"));
-    } finally {
-      setSubmittingEdit(false);
-    }
+    startPendingEdit({
+      fromId: id,
+      prompt: text,
+      language: currentLang,
+      attachments,
+      title: project?.title || text,
+      poster_url: project?.poster_url,
+    });
+    setEditPrompt("");
+    setAttachments([]);
+    navigate("/?tab=Creations");
   };
 
   if (isLoading) {

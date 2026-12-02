@@ -15,6 +15,7 @@ import ShowcasePlayer from "../components/custom/ShowcasePlayer";
 import { getTranslation, tr, getCurrentLang } from "../utils/translations";
 import { deletionNotice } from "../utils/retentionLabel";
 import { apiErrorMessage } from "../utils/apiMessages";
+import { getPendingEdit, subscribePendingEdit, clearPendingEdit } from "../utils/editRequest";
 
 const SPEECH_LOCALES = { en: "en-US", ru: "ru-RU", de: "de-DE", fr: "fr-FR", es: "es-ES", pt: "pt-BR" };
 
@@ -210,6 +211,9 @@ const SmoothProgressCard = ({ video, onStop }) => {
     <div 
       className="creation-card generating"
       data-testid={`library-video-${video.id}`}
+      {...((video.optimistic || String(video.id || "").startsWith("pending_edit_"))
+        ? { "data-optimistic-edit": "true" }
+        : {})}
     >
       {video.modified_from && (
         <span
@@ -1143,22 +1147,83 @@ export const MainPage = () => {
   // and ONE polling loop per video id.
   const enqueueGenerating = useCallback((video) => {
     if (!video || !video.id) return;
-    if (pollingIdsRef.current.has(video.id)) {
-      // Already polling — just refresh the card data, don't add again.
-      setGeneratingVideos(prev => prev.map(v =>
-        v.id === video.id ? { ...v, ...video, progress: Math.max(v.progress || 0, video.progress || 0) } : v
-      ));
-      return;
-    }
-    pollingIdsRef.current.add(video.id);
-    setGeneratingVideos(prev => {
-      // Defensive dedup in case the ref + state ever drift apart.
-      if (prev.some(v => v.id === video.id)) return prev;
-      return [{ ...video, progress: video.progress || 0 }, ...prev];
+    const optimistic = !!(video.optimistic || String(video.id).startsWith("pending_edit_"));
+    const from = video.modified_from;
+    let skip = false;
+    let already = pollingIdsRef.current.has(video.id);
+    setGeneratingVideos((prev) => {
+      let next = prev;
+      if (from) {
+        const realExisting = prev.find((v) =>
+          v.modified_from === from &&
+          v.id !== video.id &&
+          !(v.optimistic || String(v.id).startsWith("pending_edit_"))
+        );
+        if (optimistic && realExisting) {
+          skip = true;
+          return prev;
+        }
+        const dropped = prev.filter((v) => v.id !== video.id && v.modified_from === from);
+        dropped.forEach((v) => pollingIdsRef.current.delete(v.id));
+        next = prev.filter((v) => v.id === video.id || v.modified_from !== from);
+      }
+      const existing = next.find((v) => v.id === video.id);
+      if (existing || pollingIdsRef.current.has(video.id)) {
+        already = true;
+        return next.map((v) =>
+          v.id === video.id ? { ...v, ...video, progress: Math.max(v.progress || 0, video.progress || 0) } : v
+        );
+      }
+      pollingIdsRef.current.add(video.id);
+      return [{ ...video, progress: video.progress || 0 }, ...next];
     });
-    pollVideoProgress(video.id);
+    if (skip) return;
+    if (!optimistic && !already) pollVideoProgress(video.id);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    const apply = (pending) => {
+      if (!pending) return;
+      setActiveMainTab("Creations");
+      if (pending.status === "requesting") {
+        enqueueGenerating({
+          id: pending.tempId,
+          title: pending.title,
+          poster_url: pending.poster_url,
+          status: "pending",
+          progress: 5,
+          modified_from: pending.fromId,
+          optimistic: true,
+        });
+        setTimeout(() => {
+          const bottomPanel = document.querySelector(".bottom-panel");
+          if (bottomPanel) bottomPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }, 80);
+      } else if (pending.status === "accepted" && pending.realId) {
+        pollingIdsRef.current.delete(pending.tempId);
+        setGeneratingVideos((prev) => prev.filter((v) => v.id !== pending.tempId));
+        enqueueGenerating({
+          ...(pending.project || {}),
+          id: pending.realId,
+          title: pending.title || pending.project?.title,
+          modified_from: pending.project?.modified_from || pending.fromId,
+          status: pending.project?.status || "pending",
+          progress: Math.max(5, pending.project?.progress || 5),
+        });
+        clearPendingEdit(pending.tempId);
+      } else if (pending.status === "request_failed") {
+        pollingIdsRef.current.delete(pending.tempId);
+        setGeneratingVideos((prev) => prev.filter((v) => v.id !== pending.tempId));
+        toast.error(pending.error || apiErrorMessage(null, "editFailed"));
+        clearPendingEdit(pending.tempId);
+      }
+    };
+    const unsub = subscribePendingEdit(apply);
+    const cur = getPendingEdit();
+    if (cur) apply(cur);
+    return unsub;
+  }, [enqueueGenerating]);
 
   const pollVideoProgress = (videoId) => {
     let currentProgress = 5;
@@ -1202,6 +1267,9 @@ export const MainPage = () => {
           stopPolling();
           setGeneratingVideos(prev => prev.filter(v => v.id !== videoId));
           refreshUserFromServer();
+          if (videoData.status === 'failed' || videoData.status === 'error') {
+            if (videoData.modified_from) toast.error(videoData.error_message || apiErrorMessage({ response: { data: videoData } }, 'editFailed'));
+          }
           if (videoData.status === 'completed') {
             // Add to userVideos with deduplication
             setUserVideos(prev => {
@@ -1751,8 +1819,11 @@ export const MainPage = () => {
                       // are rendered by `generatingVideos` as progress
                       // cards — otherwise the same edited video would
                       // appear twice (once empty, once as progress).
+                      const hiddenPredecessors = new Set(
+                        generatingVideos.map((v) => v.modified_from).filter(Boolean)
+                      );
                       const completedUserVideos = userVideos.filter(
-                        (v) => v.status === 'completed'
+                        (v) => v.status === 'completed' && !hiddenPredecessors.has(v.id)
                       );
                       const hasAnyVisible =
                         generatingVideos.length > 0 ||

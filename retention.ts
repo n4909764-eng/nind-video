@@ -213,6 +213,39 @@ export function safeWorkDir(uploadsDir: string, projectId: string): string | nul
   return resolved;
 }
 
+/** Copy work_<fromId>/ to work_<toId>/ without following symlinks. Returns false if skipped. */
+export function copyWorkDirSafe(uploadsDir: string, fromId: string, toId: string): boolean {
+  const src = safeWorkDir(uploadsDir, fromId);
+  const dest = safeWorkDir(uploadsDir, toId);
+  if (!src || !dest || src === dest) return false;
+  const root = path.resolve(uploadsDir);
+  if (!fs.existsSync(src)) return false;
+  try {
+    const st = fs.lstatSync(src);
+    if (!st.isDirectory() || st.isSymbolicLink()) return false;
+  } catch { return false; }
+  copyDirNoFollow(src, dest, root);
+  return fs.existsSync(dest);
+}
+
+function copyDirNoFollow(src: string, dest: string, root: string) {
+  const rs = path.resolve(src);
+  const rd = path.resolve(dest);
+  if (!rs.startsWith(root + path.sep) || !rd.startsWith(root + path.sep)) return;
+  fs.mkdirSync(rd, { recursive: true });
+  for (const name of fs.readdirSync(rs)) {
+    if (!name || name === '.' || name === '..' || name.includes('..') || name.includes('/') || name.includes('\\')) continue;
+    const s = path.join(rs, name);
+    const d = path.join(rd, name);
+    if (!path.resolve(s).startsWith(rs + path.sep) || !path.resolve(d).startsWith(rd + path.sep)) continue;
+    let st: fs.Stats;
+    try { st = fs.lstatSync(s); } catch { continue; }
+    if (st.isSymbolicLink()) continue;
+    if (st.isDirectory()) copyDirNoFollow(s, d, root);
+    else if (st.isFile()) fs.copyFileSync(s, d);
+  }
+}
+
 export function liveFileNames(db: RetentionDb, exceptId?: string): Set<string> {
   const names = new Set<string>();
   for (const p of Object.values(db.projects || {})) {
