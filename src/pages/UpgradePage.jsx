@@ -677,19 +677,15 @@ const UpgradePage = () => {
             Otherwise the regular $20 Starter, which has no watermark, plus Creator. */}
         {(() => {
           const threeUp = billingCycle === "monthly" && !!starterIntro?.show;
-          const showRef = billingCycle === "monthly" && refInfo.enabled !== false;
-          const unlocked = !!refInfo.unlocked;
+          // Banner only while the user has not yet unlocked the intro: after a reward, the three plans speak for themselves.
+          const showRef = billingCycle === "monthly" && refInfo.enabled !== false && !refInfo.unlocked;
           const banner = showRef && (
-            <button type="button" className={`ref-banner${unlocked ? " unlocked" : ""}`} onClick={openReferral} data-testid="referral-banner">
+            <button type="button" className="ref-banner" onClick={openReferral} data-testid="referral-banner">
               <span className="ref-banner-text">
                 <span className="ref-banner-title" data-testid="referral-banner-title">
-                  {unlocked
-                    ? withBox(t("referralUnlockedTitle", { price: MARK }), refPrice)
-                    : withBox(t("referralGetOff", { pct: MARK }), refPct)}
+                  {withBox(t("referralGetOff", { pct: MARK }), refPct)}
                 </span>
-                <span className="ref-banner-sub">
-                  {unlocked ? t("referralPriceNote", { first: refPrice, regular: refInfo.regular }) : t("referralBannerSub")}
-                </span>
+                <span className="ref-banner-sub">{t("referralBannerSub")}</span>
               </span>
               <ChevronRight className="ref-banner-chevron" aria-hidden="true" />
             </button>

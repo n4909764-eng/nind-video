@@ -7754,6 +7754,7 @@ body {
   gap: 24px;
   width: 100%;
   max-width: 1100px;
+  align-items: start;
 }
 
 /* Starter $12.99 / Starter+ / Creator */
@@ -9591,8 +9592,9 @@ body {
 }
 
 /* ===== NIN-32: referral banner under the Starter card + invite popup (dark, project style) ===== */
-.upgrade-pricing-cards.has-ref { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; }
-.upgrade-pricing-cards.has-ref.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.upgrade-pricing-cards.has-ref { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+.upgrade-pricing-cards.has-ref > .pricing-card,
+.upgrade-pricing-cards.three > .pricing-card { align-self: start; height: auto; }
 .upgrade-pricing-cards.has-ref > .pricing-card { grid-row: 1; }
 .upgrade-pricing-cards.has-ref > .ref-banner { grid-column: 1; grid-row: 2; }
 @media (max-width: 900px) {
