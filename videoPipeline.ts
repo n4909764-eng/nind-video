@@ -7,6 +7,7 @@
  * Every OpenRouter call records its real cost (usage.cost) into a CostTracker so the
  * caller can charge credits: $0.01 = 1 credit.
  */
+import { safeDownload } from './security';
 import fs from 'fs';
 import path from 'path';
 import https from 'https';
@@ -112,7 +113,16 @@ export function run(cmd: string, args: string[], opts: { timeoutMs?: number } = 
   });
 }
 
-export const ffmpeg = (args: string[], timeoutMs = 10 * 60 * 1000) => run('ffmpeg', ['-y', '-v', 'error', ...args], { timeoutMs });
+/** Every ffmpeg input may only be opened through local files/pipes (no http, tcp, data, concat: or other protocols). */
+export function lockInputs(args: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '-i' && args[i - 1] !== 'lavfi') out.push('-protocol_whitelist', 'file,pipe');
+    out.push(args[i]);
+  }
+  return out;
+}
+export const ffmpeg = (args: string[], timeoutMs = 10 * 60 * 1000) => run('ffmpeg', ['-y', '-v', 'error', ...lockInputs(args)], { timeoutMs });
 
 /** Drop container / sidecar provenance on the next output file (encoder tags, XMP, chapters). */
 export const STRIP_META_FLAGS = ['-map_metadata', '-1', '-map_chapters', '-1', '-fflags', '+bitexact'];
@@ -250,15 +260,9 @@ function httpJson(url: string, opts: { method?: string; headers?: Record<string,
 }
 
 export function download(url: string, out: string, maxBytes = 80 * 1024 * 1024, timeoutSec = 60): Promise<boolean> {
-  return new Promise((resolve) => {
-    // stock URLs come from third-party APIs: only public http(s) hosts, never localhost / private ranges
-    let host = '';
-    try { const u = new URL(url); if (!/^https?:$/.test(u.protocol)) return resolve(false); host = u.hostname.toLowerCase(); } catch { return resolve(false); }
-    if (/^(localhost|0\.|127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|\[?::1\]?$|\[?f[cd]|\[?fe80)/.test(host) || host.endsWith('.local') || host.endsWith('.internal')) return resolve(false);
-    const p = spawn('curl', ['-sSL', '--fail', '--proto', '=http,https', '--proto-redir', '=http,https', '--max-redirs', '5', '--max-time', String(timeoutSec), '--max-filesize', String(maxBytes), '-A', UA, '-o', out, '--', url]);
-    p.on('close', (code) => resolve(code === 0 && fs.existsSync(out) && fs.statSync(out).size > 2048));
-    p.on('error', () => resolve(false));
-  });
+  // stock URLs come from third-party APIs: allowlisted stock hosts only, public IPs only (checked per connection and
+  // per redirect), default ports, hard size/time caps, and playlists (#EXTM3U, ffconcat, XML) are refused.
+  return safeDownload(url, out, { maxBytes, timeoutSec, userAgent: UA });
 }
 
 export async function mapLimit<T, R>(items: T[], limit: number, fn: (x: T, i: number) => Promise<R>): Promise<R[]> {

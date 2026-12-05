@@ -325,18 +325,8 @@ export const ProfilePage = ({ user, onBack, onLogout, onUpdateUser, onUpgrade, c
       onLogout();
     } else if (showConfirmPopup === 'delete') {
       try {
-        // Pull session token from stored user object (set during login/register)
-        let token = localStorage.getItem('slind_session_token');
-        if (!token) {
-          try {
-            const stored = JSON.parse(localStorage.getItem('slind_user') || 'null');
-            token = stored?.session_token;
-          } catch (_) {}
-        }
-        await axios.delete(`${API}/auth/me`, {
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
-          withCredentials: true
-        });
+        // the HttpOnly session cookie authenticates this request
+        await axios.delete(`${API}/auth/me`, { withCredentials: true });
         toast.success(t('accountDeleted'));
         localStorage.removeItem('slind_user');
         localStorage.removeItem('slind_session_token');

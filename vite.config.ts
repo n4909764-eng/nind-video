@@ -15,7 +15,14 @@ export default defineConfig(() => {
       'process.env.REACT_APP_BACKEND_URL': '""',
       'process.env': {},
     },
+    build: {
+      sourcemap: false, // never ship source maps to production
+    },
     server: {
+      fs: {
+        strict: true,
+        deny: ['.env', '.env.*', '*.{crt,pem,key}', '**/data/**', '**/uploads/**', '**/models/**', '**/pyenv/**', '**/.git/**'],
+      },
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',

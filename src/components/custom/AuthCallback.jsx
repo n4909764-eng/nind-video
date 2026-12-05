@@ -27,7 +27,7 @@ export const AuthCallback = () => {
         if (!response.ok || !data.user) {
           throw new Error(data.error || "Google sign-in failed");
         }
-        setSessionToken(data.token || data.user.token);
+        setSessionToken(); // session is in the HttpOnly cookie now; drop any legacy copy
         localStorage.setItem("slind_user", JSON.stringify(data.user));
         navigate("/", { replace: true });
       } catch (error) {

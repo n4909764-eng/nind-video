@@ -159,6 +159,35 @@ Data lives in `data/db.json` (single JSON file, atomic writes, daily snapshots i
 Finished videos are kept for a plan-based period (defaults: free 7 days, $12.99 intro 14 days, Starter / Starter+ 30 days, Creator 90 days), counted from creation. A downgrade or expiry shortens the window but never wipes instantly (at least 3 days' grace). The first time the cleanup runs, videos already past the new window also get that grace, so deploying the feature does not wipe existing libraries immediately. The daily cleanup (also at startup) removes expired files and marks the project deleted; billing and credit history stay. Defaults are in `.env`; the admin panel (Finance) can change them. `data/backups/` snapshots younger than 14 days are never deleted by this job.
 
 
+## Security
+
+What the server enforces (offline checks: `npx tsx tools/test-security.ts`):
+
+- **Sessions**: random `nsn_` tokens stored hashed, 60-day expiry, kept in an `HttpOnly; SameSite=Lax` cookie (`Secure` on https). JavaScript never sees them. State-changing requests authenticated by the cookie must come from our own origin (Origin / Sec-Fetch-Site check), otherwise they count as signed out (CSRF). `POST /api/auth/logout` revokes the session, `POST /api/auth/logout-all` revokes every session of the account. API scripts may still use `Authorization: Bearer`; the token is only returned in JSON when the request sends `X-Nind-Token: 1`. Older browsers' localStorage tokens are moved into the cookie once (`POST /api/auth/migrate`) and deleted.
+- **E-mail codes**: 6 digits, 15 min, 5 tries per code, at most 15 wrong guesses per mailbox per day (all IPs together), send limits per mailbox and IP. The dev code `123456` needs `DEV_AUTH_CODES=1` + non-production + non-https.
+- **Google sign-in**: PKCE + state cookie; the one-time ticket only works in the browser that finished the flow (binding cookie); provider error text is never reflected.
+- **Files**: uploads must be real media (magic bytes, ffprobe demuxer allow-list, no playlists/concat lists, max 3 h, max 8192 px / 35 MP frames, 50 MP images), max 500 MB (8 MB per chunk), per-user daily volume, refused when the disk is nearly full, probed at most 3 at a time. Generation/edit requests may only reference the caller's own uploads (ownership is recorded per file); work folders, clean masters and other users' files are unreachable. Uploads are served with a sandbox CSP.
+- **ffmpeg**: no shell anywhere; every ffmpeg input is restricted to `file,pipe` protocols; caption text can't inject ASS override tags.
+- **Stock downloads (SSRF)**: allow-listed stock hosts only, default ports, public IPs only (checked at connect time, every redirect re-checked), size and time caps, playlists refused.
+- **Payments**: Whop webhooks are signature + timestamp verified and de-duplicated; a payment that only matches by metadata (unknown price id) must cover the plan/pack price; memberships of other Whop products are ignored; "active" never lifts the watermark without a real nind plan.
+- **Privacy**: a shared video link returns an allow-list (title, video, poster, status...) only; owner views never contain server paths; user objects never contain IP/device hashes or Whop ids; error messages are scrubbed.
+- **Abuse**: global per-IP API budget, per-route limits (codes, generation, uploads, checkout, support), 256 KB JSON bodies, slow-client timeouts, capped visitor and support tables, welcome credits once per mailbox (no repeat after deleting the account, no `+alias`/dot tricks).
+- **Headers**: nosniff, Referrer-Policy, X-Frame-Options, Permissions-Policy, COOP, HSTS on https, CSP in production (no inline scripts), no CORS. Source maps are not built.
+- **Dev server**: in development the Vite middleware only serves `/src`, Vite internals and `public/` (never `data/`, `uploads/`, server code or package files). On an https `PUBLIC_URL` the built `dist/` is served even if `NODE_ENV` was forgotten.
+- **Database**: one process per `data/` (lock file), atomic + fsynced writes, falls back to the newest daily backup if `db.json` is unreadable.
+
+Deploy checklist: `NODE_ENV=production`, `PUBLIC_URL=https://...`, `HOST=127.0.0.1` behind nginx, firewall everything but 80/443 (and SSH), never set `DEV_AUTH_CODES`, set `WHOP_WEBHOOK_SECRET`, SMTP, `REFERRAL_SALT`, `TRUST_PROXY` matching your proxy, copy `data/` + `uploads/` off the machine regularly, and add nginx limits:
+
+```nginx
+limit_req_zone $binary_remote_addr zone=api:10m rate=10r/s;
+server {
+  # ... (plus the proxy_set_header lines above in every location)
+  client_body_timeout 30s; client_header_timeout 15s; send_timeout 60s; keepalive_timeout 15s;
+  location /api/ { limit_req zone=api burst=60 nodelay; proxy_pass http://127.0.0.1:3000; }
+  location ~ ^/api/upload { client_max_body_size 510m; proxy_request_buffering off; proxy_pass http://127.0.0.1:3000; }
+}
+```
+
 ## Referral program
 
 - Every account has a stable invite code; the Upgrade page shows a "Get 35% Off / Invite someone" banner and an invite popup

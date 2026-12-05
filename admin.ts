@@ -46,7 +46,12 @@ const safeEq = (a: string, b: string) => {
 // ---------------------------------------------------------------- helpers
 function parseCookies(h?: string): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const part of String(h || '').split(';')) { const i = part.indexOf('='); if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim()); }
+  for (const part of String(h || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i <= 0) continue;
+    const v = part.slice(i + 1).trim();
+    try { out[part.slice(0, i).trim()] = decodeURIComponent(v); } catch { out[part.slice(0, i).trim()] = v; }
+  }
   return out;
 }
 const sha = (s: string) => crypto.createHash('sha256').update(s).digest('hex');
@@ -57,8 +62,33 @@ const isActiveSub = (u: any) => u.subscription_status === 'active' || u.subscrip
 const VID = 'nvid';
 export function visitorTracker(o: { getDb: () => AnyDb; saveDb: () => void; sessionUserId: (req: Request) => string | undefined }) {
   let dirty = false;
-  const seenToday: Record<string, string> = {}; // visitor -> day already counted (in memory)
+  let seenToday: Record<string, string> = {}; // visitor -> day already counted (in memory)
+  let seenDay = '';
+  // New visitor records are rate limited per IP and the table is capped, so a cookieless script can't grow db.json
+  // without bound (every record is persisted).
+  const newPerIp: Record<string, number[]> = {};
+  const MAX_VISITORS = Number(process.env.MAX_VISITOR_RECORDS || 200_000);
+  const canCreate = (ip: string) => {
+    const now = Date.now();
+    const arr = (newPerIp[ip] || []).filter((t) => now - t < 3600_000);
+    if (arr.length >= 20) { newPerIp[ip] = arr; return false; }
+    arr.push(now); newPerIp[ip] = arr; return true;
+  };
+  const prune = () => {
+    const db = o.getDb();
+    const vs = db.visitors || {};
+    const cutoff = Date.now() - 400 * DAY;
+    for (const [k, v] of Object.entries(vs)) if ((v as any).l < cutoff && !(v as any).u) delete vs[k];
+    const keys = Object.keys(vs);
+    if (keys.length > MAX_VISITORS) {
+      keys.filter((k) => !(vs[k] as any).u).sort((a, b) => (vs[a] as any).l - (vs[b] as any).l)
+        .slice(0, keys.length - MAX_VISITORS).forEach((k) => delete vs[k]);
+    }
+    for (const k of Object.keys(newPerIp)) if (!newPerIp[k].some((t) => Date.now() - t < 3600_000)) delete newPerIp[k];
+    dirty = true;
+  };
   setInterval(() => { if (dirty) { dirty = false; o.saveDb(); } }, 60_000).unref?.();
+  setInterval(prune, 3600_000).unref?.();
   return (req: Request, res: Response, next: NextFunction) => {
     try {
       const p = req.path;
@@ -75,6 +105,8 @@ export function visitorTracker(o: { getDb: () => AnyDb; saveDb: () => void; sess
       let id = parseCookies(req.headers.cookie)[VID];
       if (!id || !/^[a-f0-9]{32}$/.test(id) || (!db.visitors[id] && isApi)) {
         if (!isPage) return next(); // only real page loads create a visitor
+        if (!canCreate(String(req.ip || req.socket.remoteAddress || ''))) return next();
+        if (Object.keys(db.visitors).length > MAX_VISITORS * 1.1) prune();
         id = crypto.randomBytes(16).toString('hex');
         res.cookie(VID, id, { httpOnly: true, sameSite: 'lax', secure: req.secure, maxAge: 400 * DAY, path: '/' });
       }
@@ -84,6 +116,7 @@ export function visitorTracker(o: { getDb: () => AnyDb; saveDb: () => void; sess
       const uid = o.sessionUserId(req);
       if (uid && v.u !== uid) v.u = uid;
       const day = new Date(now).toISOString().slice(0, 10);
+      if (seenDay !== day) { seenDay = day; seenToday = {}; }
       if (seenToday[id] !== day) {
         seenToday[id] = day;
         const last = (v as any).d;

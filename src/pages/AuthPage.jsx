@@ -135,7 +135,7 @@ const AuthPage = () => {
       });
 
       const userData = res.data?.user || res.data;
-      setSessionToken(res.data?.token || userData?.token);
+      setSessionToken(); // the server set the HttpOnly session cookie
       localStorage.setItem('slind_user', JSON.stringify(userData));
       toast.success(mode === 'signup' ? t('authCreated') : t('authWelcomeToast'));
       navigate('/');

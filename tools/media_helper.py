@@ -110,7 +110,10 @@ def ts(t):
 
 
 def esc(t):
-    return t.replace('\\', '\\\\').replace('{', '(').replace('}', ')').replace('\n', ' ')
+    # ASS has no real escaping: drop override braces, render backslashes as '/' so \N, \h etc. can't be
+    # injected, and flatten every control character (\r, \n, tabs...) to a space.
+    t = str(t).replace('\\', '/').replace('{', '(').replace('}', ')')
+    return ''.join(' ' if (ord(c) < 32 or ord(c) == 127) else c for c in t)
 
 
 def _hex(h):

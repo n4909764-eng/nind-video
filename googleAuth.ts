@@ -67,6 +67,13 @@ function isHttps(req: Request) {
   return proto === 'https';
 }
 
+const BIND_COOKIE = 'nind_gtb';
+function bindCookie(req: Request, value: string, maxAge: number) {
+  const parts = [`${BIND_COOKIE}=${encodeURIComponent(value)}`, 'Path=/api/auth/google', 'HttpOnly', 'SameSite=Lax', `Max-Age=${maxAge}`];
+  if (isHttps(req)) parts.push('Secure');
+  return parts.join('; ');
+}
+
 function stateCookie(req: Request, value: string, maxAge: number) {
   const parts = [
     `${STATE_COOKIE}=${encodeURIComponent(value)}`,
@@ -82,7 +89,7 @@ function stateCookie(req: Request, value: string, maxAge: number) {
 type OAuthPending = { verifier: string; expires: number };
 const pending = new Map<string, OAuthPending>();
 
-export type SessionTicket = { user: unknown; token: string; expires: number };
+export type SessionTicket = { user: unknown; token: string; expires: number; bind?: string };
 const tickets = new Map<string, SessionTicket>();
 
 function sweep() {
@@ -220,7 +227,8 @@ export async function handleGoogleCallback(
     const denied = q.error === 'access_denied';
     return redirectAuthError(
       res,
-      denied ? 'Google sign-in was cancelled.' : (q.error_description || q.error || 'Google sign-in failed.'),
+      // never reflect provider-supplied text into our page
+      denied ? 'Google sign-in was cancelled.' : 'Google sign-in failed. Please try again.',
     );
   }
   if (!q.code || !q.state) {
@@ -269,7 +277,11 @@ export async function handleGoogleCallback(
 
     sweep();
     const ticket = b64url(crypto.randomBytes(24));
-    tickets.set(ticket, { user: session.user, token: session.token, expires: Date.now() + 2 * 60 * 1000 });
+    // The ticket only works in the browser that finished the Google flow (binding cookie), so a ticket link
+    // can't be used to sign someone else into the attacker's account (login CSRF).
+    const bind = b64url(crypto.randomBytes(18));
+    tickets.set(ticket, { user: session.user, token: session.token, expires: Date.now() + 2 * 60 * 1000, bind });
+    res.append('Set-Cookie', bindCookie(req, bind, 300));
     return res.redirect(302, `/auth/callback?ticket=${encodeURIComponent(ticket)}`);
   } catch (e) {
     console.error('[AUTH] Google callback error:', e instanceof Error ? e.message : e);
@@ -277,17 +289,29 @@ export async function handleGoogleCallback(
   }
 }
 
-export function consumeGoogleTicket(req: Request, res: Response) {
+/**
+ * Exchange the one-time ticket for the session. `onSession` sets the HttpOnly session cookie; the raw token is only
+ * included in the JSON when `exposeToken` (API clients that explicitly ask for it).
+ */
+export function consumeGoogleTicket(
+  req: Request,
+  res: Response,
+  onSession?: (token: string) => void,
+  exposeToken = false,
+) {
   const ticket = String((req.query.ticket as string) || (req.body && req.body.ticket) || '');
   const rec = tickets.get(ticket);
   if (rec) tickets.delete(ticket);
-  if (!ticket || !rec || rec.expires < Date.now()) {
+  const bound = rec && rec.bind && parseCookies(req)[BIND_COOKIE] === rec.bind;
+  if (!ticket || !rec || rec.expires < Date.now() || !bound) {
     return res.status(400).json({ error: 'Invalid or expired sign-in session. Please try again.' });
   }
+  res.append('Set-Cookie', bindCookie(req, '', 0));
+  if (onSession) onSession(rec.token);
   return res.json({
     success: true,
     user: rec.user,
-    token: rec.token,
+    ...(exposeToken ? { token: rec.token } : {}),
     message: 'Welcome!',
   });
 }

@@ -1,4 +1,5 @@
 import { PLANS, findPlan, planByVariant, createCheckout, createCheckoutFor, verifyWebhook, pick, PlanDef, TOPUPS, topUpByVariant, STARTER_INTRO, isIntroVariant } from './whop';
+import { canonicalEmail } from './referral';
 import { ensureRefCode, backfillRefCodes, applyReferral, noteSignals, availableRewards, consumeReward, publicReferral, referralStats, parseCookies, REF_COOKIE, DEVICE_COOKIE, REFERRAL_PERCENT, REFERRAL_PRICE, RefDb, Signals } from './referral';
 import express, { Request, Response } from 'express';
 import path from 'path';
@@ -19,6 +20,7 @@ import { burnWatermark } from './watermark';
 import { mountAdmin, visitorTracker } from './admin';
 import { startGoogleAuth, handleGoogleCallback, consumeGoogleTicket, authOrigin, mergeGoogleProfile, GoogleProfile } from './googleAuth';
 import { getRetentionSettings, setRetentionSettings, publicRetention, retentionDaysFor, applyRetentionPlanChange, annotateProject, isLiveProject, runRetentionCleanup, logCleanupCounts, liveFileNames, safeUploadPath, safeWorkDir, projectFileUrls, copyWorkDirSafe, expireProject, RetentionUser } from './retention';
+import { safeDownload, sameOriginRequest, validateMediaFile, freeBytes, MIN_FREE_BYTES, Semaphore, scrubPaths, userSafeError, looksLikePlaylist } from './security';
 
 dotenv.config();
 
@@ -180,6 +182,16 @@ function paidAmount(d: any, fallback: number): number {
   }
   return fallback;
 }
+/** The amount Whop reports as paid (USD), or null when the event carries none. */
+function reportedAmount(d: any, expected: number): number | null {
+  if (!(paidAmount(d, -1) > 0)) return null; // no amount field at all
+  return paidAmount(d, expected);           // with the cents guard
+}
+/** Metadata-only matches (unknown Whop price id) are trusted only if the payment really covers the price. */
+function coversPrice(d: any, price: number): boolean {
+  const v = reportedAmount(d, price);
+  return v !== null && v + 0.01 >= price * 0.95;
+}
 function logPayment(rec: PaymentRec) {
   if (!db.payments_log) db.payments_log = [];
   if (rec.id && db.payments_log.some((p) => p.id === rec.id)) return;
@@ -267,6 +279,27 @@ let db: Database = {
   sessions: {},
 };
 
+// One server process per data/ folder: two processes writing the same db.json would silently lose writes.
+(() => {
+  const lock = path.join(DATA_DIR, '.server.lock');
+  try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch (_) {}
+  try {
+    const other = Number(fs.readFileSync(lock, 'utf8').trim());
+    if (other && other !== process.pid) {
+      let alive = false;
+      try { process.kill(other, 0); alive = true; } catch (_) {}
+      if (alive && process.env.ALLOW_SHARED_DATA !== '1') {
+        console.error(`Another server process (pid ${other}) is using ${DATA_DIR}. Stop it first.`);
+        process.exit(1);
+      }
+    }
+  } catch (_) { /* no lock yet */ }
+  fs.writeFileSync(lock, String(process.pid));
+  const release = () => { try { if (fs.readFileSync(lock, 'utf8').trim() === String(process.pid)) fs.unlinkSync(lock); } catch (_) {} };
+  process.on('exit', release);
+  for (const sig of ['SIGINT', 'SIGTERM'] as const) process.once(sig, () => { release(); process.exit(0); });
+})();
+
 // Load database from disk
 if (fs.existsSync(DB_FILE)) {
   try {
@@ -287,7 +320,20 @@ if (fs.existsSync(DB_FILE)) {
     const bad = `${DB_FILE}.corrupt-${Date.now()}`;
     try { fs.copyFileSync(DB_FILE, bad); } catch (_) {}
     console.error(`Error loading db.json (copied to ${bad}):`, e);
-    if (process.env.NODE_ENV === 'production') {
+    // fall back to the newest readable daily backup rather than starting empty
+    let restored = false;
+    try {
+      const dir = path.join(path.dirname(DB_FILE), 'backups');
+      const list = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => /^db-\d{4}-\d{2}-\d{2}\.json$/.test(f)).sort().reverse() : [];
+      for (const f of list) {
+        try { db = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); restored = true; console.error(`Restored the database from backups/${f}.`); break; } catch (_) {}
+      }
+      if (restored) {
+        for (const k of ['users', 'projects', 'chunk_uploads', 'whop_events', 'whop_payments', 'whop_checkouts', 'sessions'] as const) if (!(db as any)[k]) (db as any)[k] = {};
+        for (const k of ['notifications', 'whop_unmatched', 'support_requests'] as const) if (!(db as any)[k]) (db as any)[k] = [];
+      }
+    } catch (_) {}
+    if (!restored && process.env.NODE_ENV === 'production') {
       console.error('Refusing to start with an unreadable database. Restore data/db.json from a backup.');
       process.exit(1);
     }
@@ -323,14 +369,43 @@ function runVideoRetentionJob(phase: string) {
   }
 }
 setTimeout(() => runVideoRetentionJob('startup'), 20_000).unref?.();
+
+/** Upload ownership for files uploaded before it was recorded: the project that first used a file owns it. */
+(function backfillUploadOwners() {
+  const owners = ((db as any).upload_owners ||= {}) as Record<string, string>;
+  let n = 0;
+  const projects = Object.values(db.projects).sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+  for (const p of projects) {
+    for (const ref of [p.source_video_url, p.logo_url, ...(p.product_images || [])]) {
+      if (typeof ref !== 'string') continue;
+      const name = ref.replace(/^https?:\/\/[^/]+/i, '').split('/').pop() || '';
+      if (!/^(api\/)?uploads\//.test(ref.replace(/^https?:\/\/[^/]+/i, '').replace(/^\//, '')) || /^work_/i.test(name)) continue;
+      if (!owners[name]) { owners[name] = String(p.user_id); n++; }
+    }
+  }
+  if (n) { console.log(`[security] backfilled ${n} upload owner record(s)`); saveDb(); }
+})();
+setInterval(() => {
+  const owners = ((db as any).upload_owners || {}) as Record<string, string>;
+  let changed = false;
+  for (const name of Object.keys(owners)) {
+    const p = safeUploadPath(UPLOADS_DIR, name);
+    if (!p || !fs.existsSync(p) || !db.users[owners[name]]) { delete owners[name]; changed = true; }
+  }
+  const ev = db.whop_events || {};
+  const cutoff = Date.now() - 90 * 24 * 3600_000;
+  for (const [k, v] of Object.entries(ev)) { const t = Date.parse(String(v)); if (Number.isFinite(t) && t < cutoff) { delete ev[k]; changed = true; } }
+  if (changed) saveDb();
+}, 6 * 3600_000).unref?.();
 setInterval(() => runVideoRetentionJob('daily'), 24 * 3600_000).unref?.();
 
 /** Atomic write: a crash mid-write never leaves a half-written db.json. */
 function saveDb() {
   try {
     const tmp = `${DB_FILE}.tmp-${process.pid}`;
-    fs.writeFileSync(tmp, JSON.stringify(db, null, 2), 'utf8');
-    fs.renameSync(tmp, DB_FILE);
+    const fd = fs.openSync(tmp, 'w', 0o600);
+    try { fs.writeSync(fd, JSON.stringify(db, null, 2)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    fs.renameSync(tmp, DB_FILE); // atomic replace; fsync above makes it durable across power loss
   } catch (e) {
     console.error('Error saving db.json:', e);
   }
@@ -349,15 +424,64 @@ const storage = multer.diskStorage({
 });
 // Only media files may be uploaded (they are served back from our own origin: no .html/.svg/.js).
 const UPLOAD_EXT = /\.(mov|mp4|m4v|webm|mkv|avi|3gp|3g2|mts|m2ts|mpeg|mpg|wmv|qt|png|jpe?g|webp|gif|heic|heif|avif|bmp|mp3|m4a|wav|aac|ogg|oga|opus|flac)$/i;
+const MAX_UPLOAD_BYTES = 500 * 1024 * 1024;
 const upload = multer({
   storage,
-  limits: { fileSize: 500 * 1024 * 1024, files: 1 },
+  limits: { fileSize: MAX_UPLOAD_BYTES, files: 1, fields: 10, fieldSize: 4096, parts: 12 },
   fileFilter: (_req, file, cb) => {
-    const ok = UPLOAD_EXT.test(file.originalname || '') || (file.fieldname === 'chunk');
+    const ok = file.fieldname === 'file' && UPLOAD_EXT.test(file.originalname || '');
     if (!ok) return cb(new Error('unsupported_file_type'));
     cb(null, true);
   },
 });
+// Chunks: the client sends 1-2 MB pieces; 8 MB is plenty and keeps a single request from eating the disk.
+const MAX_CHUNK_BYTES = 8 * 1024 * 1024;
+const chunkUpload = multer({
+  storage,
+  limits: { fileSize: MAX_CHUNK_BYTES, files: 1, fields: 10, fieldSize: 4096, parts: 12 },
+  fileFilter: (_req, file, cb) => (file.fieldname === 'chunk' ? cb(null, true) : cb(new Error('unsupported_file_type'))),
+});
+/** Probing/moderating/thumbnailing uploads is CPU heavy: at most a few at a time across all users. */
+const mediaSem = new Semaphore(Number(process.env.MEDIA_CHECK_CONCURRENCY || 3), 100);
+/** Per-user upload volume per day (bytes), in memory. */
+const UPLOAD_DAILY_BYTES = Number(process.env.UPLOAD_DAILY_MB || 5000) * 1024 * 1024;
+const uploadVolume: Record<string, { day: string; bytes: number }> = {};
+function uploadVolumeLeft(userId: string): number {
+  const day = new Date().toISOString().slice(0, 10);
+  const v = uploadVolume[userId];
+  if (!v || v.day !== day) return UPLOAD_DAILY_BYTES;
+  return UPLOAD_DAILY_BYTES - v.bytes;
+}
+function addUploadVolume(userId: string, bytes: number) {
+  const day = new Date().toISOString().slice(0, 10);
+  const v = uploadVolume[userId];
+  if (!v || v.day !== day) uploadVolume[userId] = { day, bytes };
+  else v.bytes += bytes;
+}
+
+/** Who uploaded which file: generation/edit requests may only reference the caller's own uploads. */
+function recordUploadOwner(fileName: string, userId: string) {
+  const m = ((db as any).upload_owners ||= {}) as Record<string, string>;
+  m[path.basename(fileName)] = userId;
+}
+/**
+ * Resolve a client-supplied upload reference ("/api/uploads/<name>") to a local path, only if it is a flat file of
+ * uploads/ that this user uploaded. Work folders, other users' files and rendered outputs are refused.
+ */
+function ownedUploadPath(userId: string, ref: unknown): string | null {
+  if (typeof ref !== 'string' || !ref || ref.length > 500) return null;
+  const clean = ref.replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/)[0];
+  if (!/^\/(api\/)?uploads\/[^/\\]+$/.test(clean)) return null;
+  const name = clean.split('/').pop() || '';
+  if (/^work_/i.test(name) || name.startsWith('.') || name.endsWith('.part')) return null;
+  const p = safeUploadPath(UPLOADS_DIR, name);
+  if (!p) return null;
+  const owners = ((db as any).upload_owners || {}) as Record<string, string>;
+  if (owners[name] !== userId) return null;
+  try { if (!fs.statSync(p).isFile()) return null; } catch { return null; }
+  return p;
+}
+const uploadRef = (p: string) => `/api/uploads/${path.basename(p)}`;
 
 const VIDEO_EXT = /\.(mov|mp4|m4v|webm|mkv|avi|3gp|3g2|mts|m2ts|ts|mpeg|mpg|wmv|qt)$/i;
 
@@ -404,16 +528,36 @@ app.disable('x-powered-by');
   const tp = (process.env.TRUST_PROXY ?? '').trim();
   if (tp !== '0') app.set('trust proxy', tp === '' ? 'loopback, linklocal, uniquelocal' : /^\d+$/.test(tp) ? Number(tp) : tp);
 }
+const IS_PROD = process.env.NODE_ENV === 'production';
+// Production CSP for the main app (the admin panel sets its own stricter one). No inline scripts in the build;
+// inline styles are used by React style props; media/images may come from our own uploads, blobs and Google avatars.
+const APP_CSP = [
+  "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' data: https://fonts.gstatic.com", "img-src 'self' data: blob: https:", "media-src 'self' blob: data:",
+  "connect-src 'self'", "frame-src 'none'", "frame-ancestors 'self'", "object-src 'none'", "base-uri 'self'",
+  "form-action 'self' https://whop.com https://*.whop.com https://accounts.google.com",
+].join('; ');
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-  res.setHeader('Permissions-Policy', 'camera=(), geolocation=(), microphone=(self)');
+  res.setHeader('Permissions-Policy', 'camera=(), geolocation=(), microphone=(self), payment=(), usb=()');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
   if (req.secure) res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  if (IS_PROD && !res.getHeader('Content-Security-Policy')) res.setHeader('Content-Security-Policy', APP_CSP);
   next();
 });
-app.use(express.json({ limit: '2mb' }));
-app.use(express.urlencoded({ extended: true, limit: '2mb' }));
+// Global per-IP request budget for the API (the expensive routes have their own tighter limits below).
+app.use('/api', (req, res, next) => {
+  if (req.path.startsWith('/webhooks/')) return next();
+  if (!rateOk(`api:${clientIp(req)}`, Number(process.env.API_RATE_PER_MIN || 600), 60_000)) {
+    res.setHeader('Retry-After', '30');
+    return res.status(429).json({ error: 'rate_limited', message: 'Too many requests. Please slow down.' });
+  }
+  next();
+});
+app.use(express.json({ limit: '256kb' }));
+app.use(express.urlencoded({ extended: true, limit: '64kb' }));
 
 // Hidden admin panel (secret path from ADMIN_PATH; disabled = everything there behaves like any unknown URL)
 // and first-party anonymous visitor counting for its stats.
@@ -451,7 +595,9 @@ const blockWorkDirs = (req: Request, res: Response, next: any) => {
   let p = '';
   try { p = decodeURIComponent(req.path); } catch { return res.status(404).end(); }
   const name = p.replace(/^\/+/, '');
-  if (!name || /[\/\\]/.test(name) || name.includes('..') || /^work_/i.test(name) || name.startsWith('.')) return res.status(404).end();
+  if (!name || /[\/\\]/.test(name) || name.includes('..') || /^work_/i.test(name) || name.startsWith('.') || /\.(part|tmp)$/i.test(name)) return res.status(404).end();
+  // opened directly, an upload is inert: no scripts, no plugins, nothing can run in our origin
+  res.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; sandbox");
   next();
 };
 app.use('/api/uploads', blockWorkDirs, express.static(UPLOADS_DIR, { dotfiles: 'deny', index: false }));
@@ -471,13 +617,44 @@ function createSession(userId: string): string {
 
 function bearer(req: Request): string {
   const h = String(req.headers.authorization || '');
-  const m = h.match(/^Bearer\s+(\S+)$/i);
-  return m && m[1] !== 'undefined' && m[1] !== 'null' ? m[1] : '';
+  const m = h.match(/^Bearer\s+(nsn_[a-f0-9]{64})$/i);
+  return m ? m[1] : '';
 }
+
+/**
+ * Browser sessions live in an HttpOnly cookie (JavaScript, and therefore XSS, can't read the token). Scripts/tests
+ * may still send `Authorization: Bearer nsn_...`. The cookie is SameSite=Lax and, for state-changing requests,
+ * only honoured when the browser says the request came from our own origin (CSRF guard).
+ */
+const SESSION_COOKIE = 'nind_sid';
+const isHttpsDeploy = () => /^https:/i.test(String(process.env.PUBLIC_URL || ''));
+function cookieToken(req: Request): string {
+  const v = parseCookies(req.headers.cookie)[SESSION_COOKIE] || '';
+  return /^nsn_[a-f0-9]{64}$/.test(v) ? v : '';
+}
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+function sessionToken(req: Request): string {
+  const b = bearer(req);
+  if (b) return b;
+  const c = cookieToken(req);
+  if (!c) return '';
+  if (!SAFE_METHODS.has(req.method) && !sameOriginRequest(req)) return '';
+  return c;
+}
+function setSessionCookie(req: Request, res: Response, token: string) {
+  res.cookie(SESSION_COOKIE, token, {
+    httpOnly: true, sameSite: 'lax', secure: req.secure || isHttpsDeploy(), path: '/', maxAge: SESSION_TTL_MS,
+  });
+}
+function clearSessionCookie(req: Request, res: Response) {
+  res.clearCookie(SESSION_COOKIE, { httpOnly: true, sameSite: 'lax', secure: req.secure || isHttpsDeploy(), path: '/' });
+}
+/** Raw tokens are only put in JSON for API clients that explicitly ask (X-Nind-Token: 1); browsers get the cookie. */
+const wantsToken = (req: Request) => req.headers['x-nind-token'] === '1';
 
 /** The signed-in user of this request (server-side session; client-supplied user ids are never trusted). */
 function sessionUser(req: Request): User | undefined {
-  const t = bearer(req);
+  const t = sessionToken(req);
   if (!t) return undefined;
   const rec = db.sessions?.[hashToken(t)];
   if (!rec) return undefined;
@@ -680,7 +857,12 @@ async function uploadAllowed(user: User, file: string, res: Response): Promise<b
 /** API-facing user: always expose `picture` (alias of a real avatar URL). */
 function publicUser(user: User, extra: Record<string, unknown> = {}) {
   const picture = user.picture || (user.avatar && user.avatar !== DEFAULT_AVATAR ? user.avatar : undefined);
-  const { mod_violations: _mv, ...rest } = user;
+  // Internal bookkeeping never leaves the server, not even to the account owner.
+  const {
+    mod_violations: _mv, ip_hashes: _ip, device_hashes: _dev, ref_consumed_keys: _rk, whop_membership_id: _wm,
+    whop_user_id: _wu, retention_grace_until: _rg, mod_flagged: _mf, ...rest
+  } = user as User & Record<string, unknown>;
+  for (const k of Object.keys(rest)) if (/^(_|whop_|ip_|device_|mod_violation)/.test(k)) delete (rest as any)[k];
   return {
     ...rest,
     is_creator: isCreator(user),
@@ -783,11 +965,18 @@ async function processVideoGeneration(projectId: string, isModification = false,
     const posterName = `poster_${projectId}${stamp}.jpg`;
     const outVideo = path.join(UPLOADS_DIR, finalVideoName);
     const outPoster = path.join(UPLOADS_DIR, posterName);
-    const toLocal = (u: string) => path.resolve(__dirname, u.replace(/^https?:\/\/[^/]+/, '').replace(/^\/api\//, '').replace(/^\//, ''));
+    // References were checked for ownership when the job was created; resolve them again as flat files of uploads/
+    // only (never work_ folders or anything outside), so an old/tampered project record can't reach other files.
+    const toLocal = (u: string) => {
+      const name = String(u || '').replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/)[0].split('/').pop() || '';
+      if (!name || /^work_/i.test(name)) return '';
+      return safeUploadPath(UPLOADS_DIR, name) || '';
+    };
+    const isFile = (p: string) => { try { return !!p && fs.statSync(p).isFile(); } catch { return false; } };
     const attached = (project.product_images || [])
       .filter((u) => typeof u === 'string')
       .map(toLocal)
-      .filter((p) => p.startsWith(UPLOADS_DIR) && fs.existsSync(p));
+      .filter(isFile);
     let audioFile = '';
     let handled = false;
 
@@ -821,7 +1010,7 @@ async function processVideoGeneration(projectId: string, isModification = false,
     } else if (project.kind === 'source' && !isModification) {
       // user's own footage: real editing on top of it
       const src = project.source_video_url ? toLocal(project.source_video_url) : '';
-      if (!src || !src.startsWith(UPLOADS_DIR) || !fs.existsSync(src)) throw new Error('Uploaded video not found — please upload it again.');
+      if (!src || !isFile(src)) throw new Error('Uploaded video not found — please upload it again.');
       const r = await runSourceEdit({ sourceFile: src, prompt: project.prompt, level: project.level, style: project.style, voice: project.voice, workDir, outVideo, outPoster, cost, onProgress: updateProgress, ru });
       project.source_state = r.state;
       project.style = r.state.style;
@@ -925,16 +1114,18 @@ async function processVideoGeneration(projectId: string, isModification = false,
     console.error(`Error in video generation for ${projectId}:`, err);
     // API money already spent is still charged (real cost only)
     chargeProject(project, cost);
+    // shown to the user: no server paths, keys or multi-line tool output (full detail stays in the server log)
+    const why = userSafeError(err?.message || err, [UPLOADS_DIR, __dirname]);
     if (isModification && project.video_url) {
       // a failed edit keeps the previous, working video
       project.status = 'completed';
       project.progress = 100;
-      project.edit_notes = [`Edit failed: ${err.message || String(err)}`];
-      project.error_message = `Edit failed: ${err.message || String(err)}`;
+      project.edit_notes = [`Edit failed: ${why}`];
+      project.error_message = `Edit failed: ${why}`;
     } else {
       project.status = 'failed';
-      project.error = err.message || String(err);
-      project.error_message = `Generation failed: ${err.message || String(err)}`;
+      project.error = why;
+      project.error_message = `Generation failed: ${why}`;
     }
     saveDb();
   }
@@ -968,8 +1159,19 @@ const CODE_MAX_ATTEMPTS = 5;
 
 /** Universal dev code 123456 / code in the response: local development only, never on an https deployment. */
 function devAuthCodes() {
+  // All three must hold: explicitly switched on, not production, not an https deployment.
   const httpsDeploy = /^https:\/\//i.test(process.env.PUBLIC_URL || '');
-  return !httpsDeploy && (process.env.DEV_AUTH_CODES === '1' || process.env.NODE_ENV !== 'production');
+  return !httpsDeploy && process.env.DEV_AUTH_CODES === '1' && process.env.NODE_ENV !== 'production';
+}
+
+/** Welcome credits once per real mailbox: not again after deleting the account or via +tags/dots aliases. */
+const emailMark = (email: string) => crypto.createHash('sha256').update(`nind-email:${canonicalEmail(email)}`).digest('hex').slice(0, 32);
+function welcomeCreditsFor(email: string, newUserId: string): number {
+  const mark = emailMark(email);
+  if ((db as any).deleted_email_marks?.[mark]) return 0;
+  const canon = canonicalEmail(email);
+  const dup = Object.values(db.users).some((u) => u.user_id !== newUserId && u.email && canonicalEmail(u.email) === canon);
+  return dup ? 0 : DEFAULT_SIGNUP_CREDITS;
 }
 
 function mailTransport() {
@@ -1033,7 +1235,7 @@ app.post('/api/auth/send-code', async (req: Request, res: Response) => {
 
 app.post('/api/auth/verify-code', (req: Request, res: Response) => {
   const { email, code, mode = 'signup' } = req.body || {};
-  if (!email || !code) {
+  if (!email || !code || typeof email !== 'string' || typeof code !== 'string' || email.length > 200 || code.length > 20) {
     return res.status(400).json({ error: 'Email and code are required' });
   }
   if (!rateOk(`verifyip:${clientIp(req)}`, 30, 15 * 60_000)) {
@@ -1041,11 +1243,20 @@ app.post('/api/auth/verify-code', (req: Request, res: Response) => {
   }
 
   const normalized = String(email).toLowerCase().trim();
+  // Per-mailbox guess budget across all IPs: 5 attempts per code and at most 15 wrong guesses a day, so a
+  // distributed attacker can't brute-force the 6-digit code by requesting fresh codes.
+  if ((hits[`verifyfail:${normalized}`] || []).filter((t) => Date.now() - t < 24 * 3600_000).length >= 15) {
+    delete authCodes[normalized];
+    return res.status(429).json({ error: 'Too many wrong codes for this e-mail. Please try again tomorrow or continue with Google.' });
+  }
   const entry = authCodes[normalized];
   const given = String(code).trim();
-  const isValid = (devAuthCodes() && given === '123456') || (!!entry && entry.code === given && entry.expires_at > Date.now());
+  const codeOk = !!entry && entry.expires_at > Date.now() && given.length === entry.code.length &&
+    crypto.timingSafeEqual(Buffer.from(given), Buffer.from(entry.code));
+  const isValid = (devAuthCodes() && given === '123456') || codeOk;
 
   if (!isValid) {
+    rateOk(`verifyfail:${normalized}`, 1000, 24 * 3600_000);
     if (entry && ++entry.attempts >= CODE_MAX_ATTEMPTS) delete authCodes[normalized];
     return res.status(400).json({ error: 'Invalid or expired confirmation code' });
   }
@@ -1064,7 +1275,7 @@ app.post('/api/auth/verify-code', (req: Request, res: Response) => {
       name: normalized.split('@')[0] || 'Creator',
       avatar: '/assets/profile-icon.png',
       role: 'creator',
-      credits: DEFAULT_SIGNUP_CREDITS,
+      credits: welcomeCreditsFor(normalized, userId),
       created_at: new Date().toISOString(),
     };
     db.users[userId] = user;
@@ -1076,18 +1287,46 @@ app.post('/api/auth/verify-code', (req: Request, res: Response) => {
   }
 
   const token = createSession(user.user_id);
+  setSessionCookie(req, res, token);
+  const expose = wantsToken(req);
   res.json({
     success: true,
-    user: publicUser(user, { token }),
-    token,
+    user: publicUser(user, expose ? { token } : {}),
+    ...(expose ? { token } : {}),
     message: mode === 'signup' ? 'Account created successfully' : 'Welcome back!',
   });
 });
 
 app.post('/api/auth/logout', (req: Request, res: Response) => {
-  const t = bearer(req);
-  if (t && db.sessions?.[hashToken(t)]) { delete db.sessions[hashToken(t)]; saveDb(); }
+  // Logout works even without a same-origin header (worst case a third party signs you out), and always clears the cookie.
+  for (const t of [bearer(req), cookieToken(req)]) {
+    if (t && db.sessions?.[hashToken(t)]) { delete db.sessions[hashToken(t)]; saveDb(); }
+  }
+  clearSessionCookie(req, res);
   res.json({ success: true, message: 'Logged out' });
+});
+
+/** Sign out everywhere: revokes every session of this account (e.g. after a lost device). */
+app.post('/api/auth/logout-all', (req: Request, res: Response) => {
+  const user = requireUser(req, res);
+  if (!user) return;
+  dropSessionsOf(user.user_id);
+  saveDb();
+  clearSessionCookie(req, res);
+  res.json({ success: true });
+});
+
+/**
+ * One-time move of a pre-cookie browser session (token kept in localStorage) into the HttpOnly cookie.
+ * Requires the token in the Authorization header and a same-origin request; the client deletes its copy afterwards.
+ */
+app.post('/api/auth/migrate', (req: Request, res: Response) => {
+  if (!sameOriginRequest(req)) return res.status(403).json({ error: 'forbidden' });
+  const t = bearer(req);
+  const rec = t ? db.sessions?.[hashToken(t)] : undefined;
+  if (!t || !rec || rec.expires_at < Date.now() || !db.users[rec.user_id]) return res.status(401).json({ error: 'auth_required' });
+  setSessionCookie(req, res, t);
+  res.json({ success: true });
 });
 
 /** Removes a project's rendered files and its work folder. Skips files still used by another live project. */
@@ -1186,8 +1425,10 @@ app.delete('/api/auth/me', (req: Request, res: Response) => {
     delete db.projects[p.id];
   }
   dropSessionsOf(user.user_id);
+  if (user.email) { const d = ((db as any).deleted_email_marks ||= {}); d[emailMark(user.email)] = new Date().toISOString().slice(0, 10); }
   delete db.users[user.user_id];
   saveDb();
+  clearSessionCookie(req, res);
   res.json({ success: true });
 });
 
@@ -1212,7 +1453,7 @@ function findOrCreateGoogleUser(profile: GoogleProfile, req?: Request): User {
     avatar: pic || DEFAULT_AVATAR,
     picture: pic,
     role: 'creator',
-    credits: DEFAULT_SIGNUP_CREDITS,
+    credits: welcomeCreditsFor(email, userId),
     created_at: new Date().toISOString(),
     authProvider: 'google',
   };
@@ -1230,17 +1471,14 @@ app.get('/api/auth/google/callback', async (req: Request, res: Response) => {
   await handleGoogleCallback(req, res, authOrigin(req, publicUrl(req)), (profile) => {
     const user = findOrCreateGoogleUser(profile, req);
     const token = createSession(user.user_id);
-    return { user: publicUser(user, { token }), token };
+    return { user: publicUser(user), token };
   });
 });
 
-app.get('/api/auth/google/complete', (req: Request, res: Response) => {
-  consumeGoogleTicket(req, res);
-});
-
-app.post('/api/auth/google/complete', (req: Request, res: Response) => {
-  consumeGoogleTicket(req, res);
-});
+const completeGoogle = (req: Request, res: Response) =>
+  consumeGoogleTicket(req, res, (token) => setSessionCookie(req, res, token), wantsToken(req));
+app.get('/api/auth/google/complete', completeGoogle);
+app.post('/api/auth/google/complete', completeGoogle);
 
 // Formats List
 app.get('/api/formats', (_req: Request, res: Response) => {
@@ -1330,6 +1568,24 @@ app.post('/api/video/generate', async (req: Request, res: Response) => {
   const isRussian = String(language).toLowerCase().startsWith('ru');
   const targetUser = requireUser(req, res);
   if (!targetUser) return;
+  // Small, plain inputs only (they are stored on the project and passed to the media tools).
+  const shortStr = (v: unknown, max: number, re = /^[\w .,:+\-()/]*$/u) => (typeof v === 'string' && v.length <= max && re.test(v) ? v : undefined);
+  if (language !== undefined && !shortStr(language, 16, /^(auto|[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8})?)$/)) return res.status(400).json({ error: 'invalid_language' });
+  if (format_id !== undefined && !shortStr(format_id, 40, /^[\w-]*$/)) return res.status(400).json({ error: 'invalid_format' });
+  if (subtitle_style !== undefined && !shortStr(subtitle_style, 40, /^[\w-]*$/)) return res.status(400).json({ error: 'invalid_subtitle_style' });
+  if (voice !== undefined && voice !== null && !shortStr(voice, 60, /^[\w .:+-]*$/)) return res.status(400).json({ error: 'invalid_voice' });
+  // Files must be this user's own uploads.
+  const notFound = () => res.status(400).json({ error: 'file_not_found', message: isRussian ? 'Загруженный файл не найден — загрузите его заново.' : 'Uploaded file not found — please upload it again.' });
+  let srcLocal: string | null = null;
+  if (source_video_url) { srcLocal = ownedUploadPath(targetUser.user_id, source_video_url); if (!srcLocal) return notFound(); }
+  let logoLocal: string | null = null;
+  if (logo_url) { logoLocal = ownedUploadPath(targetUser.user_id, logo_url); if (!logoLocal) return notFound(); }
+  const imageLocals: string[] = [];
+  if (product_images !== undefined && product_images !== null) {
+    if (!Array.isArray(product_images) || product_images.length > 20) return res.status(400).json({ error: 'too_many_files' });
+    for (const u of product_images) { const p = ownedUploadPath(targetUser.user_id, u); if (!p) return notFound(); imageLocals.push(p); }
+  }
+  const safeStyle = sanitizeStyle(style);
   if (level === 'high' && !isCreator(targetUser)) {
     return res.status(403).json({ error: 'creator_required', message: HIGH_LOCKED_MSG });
   }
@@ -1365,8 +1621,7 @@ app.post('/api/video/generate', async (req: Request, res: Response) => {
   if (source_video_url) {
     let probe = { w: 0, h: 0, duration: 0 };
     try {
-      const local = path.resolve(__dirname, String(source_video_url).replace(/^https?:\/\/[^/]+/, '').replace(/^\/api\//, '').replace(/^\//, ''));
-      if (local.startsWith(UPLOADS_DIR) && fs.existsSync(local)) probe = await probeVideo(local);
+      if (srcLocal) probe = await probeVideo(srcLocal);
     } catch { /* decided again in the worker */ }
     const lay = decideSourceLayout(probe, prompt);
     const mins = (lay.cutTo || lay.maxSeconds || 0) / 60;
@@ -1412,7 +1667,7 @@ app.post('/api/video/generate', async (req: Request, res: Response) => {
     format_reason: fmt.reason,
     level,
     voice: typeof voice === 'string' ? voice : undefined,
-    style: style && typeof style === 'object' ? style : undefined,
+    style: safeStyle,
     kind: source_video_url ? 'source' : 'create',
     prompt,
     format_id,
@@ -1420,9 +1675,9 @@ app.post('/api/video/generate', async (req: Request, res: Response) => {
     status: 'pending',
     progress: 5,
     progress_message: isRussian ? 'В очереди на генерацию...' : 'Queued for generation...',
-    source_video_url: typeof source_video_url === 'string' ? source_video_url : undefined,
-    logo_url: typeof logo_url === 'string' ? logo_url : undefined,
-    product_images: Array.isArray(product_images) ? product_images.filter((u: any) => typeof u === 'string').slice(0, 20) : undefined,
+    source_video_url: srcLocal ? uploadRef(srcLocal) : undefined,
+    logo_url: logoLocal ? uploadRef(logoLocal) : undefined,
+    product_images: imageLocals.length ? imageLocals.map(uploadRef) : undefined,
     subtitle_style,
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
@@ -1454,11 +1709,41 @@ app.get('/api/video/:id', (req: Request, res: Response) => {
     return res.status(404).json({ error: 'Project not found' });
   }
   const me = sessionUser(req);
-  if (me && project.user_id === me.user_id) return res.json(presentProject(project, me));
-  // shared link: the video itself, not the owner's account data / edit internals
-  const { source_state: _s, cost_breakdown: _c, user_id: _u, credits_reserved: _r, edit_notes: _n, ...pub } = project;
-  res.json(pub);
+  if (me && project.user_id === me.user_id) return res.json(ownerView(presentProject(project, me)));
+  // shared link: only what the watch page needs (allow-list), never prompts, scripts, uploads or server details
+  res.json(publicVideoView(project));
 });
+
+const PUBLIC_VIDEO_FIELDS = [
+  'id', 'title', 'status', 'progress', 'progress_message', 'video_url', 'poster_url', 'aspect', 'format', 'duration',
+  'chapters', 'description', 'created_at', 'completed_at', 'updated_at', 'watermarked', 'language',
+] as const;
+function publicVideoView(p: Project) {
+  const out: Record<string, unknown> = {};
+  for (const k of PUBLIC_VIDEO_FIELDS) if ((p as any)[k] !== undefined) out[k] = (p as any)[k];
+  if (p.status === 'failed') out.error_message = 'This video could not be created.';
+  return scrubPaths(out, [UPLOADS_DIR, __dirname]);
+}
+/** The owner's view: everything they need, minus server paths and internal cost/billing details. */
+function ownerView<T extends Record<string, any>>(p: T): T {
+  const { cost_breakdown: _c, ...rest } = p as any;
+  return scrubPaths(rest, [UPLOADS_DIR, __dirname]) as T;
+}
+
+/** Caption style from the client: known keys, bounded values (it is passed to the subtitle renderer). */
+function sanitizeStyle(raw: unknown): Project['style'] {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, unknown> = {};
+  let n = 0;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (++n > 40) break;
+    if (!/^[A-Za-z_][\w]{0,39}$/.test(k)) continue;
+    if (typeof v === 'boolean') out[k] = v;
+    else if (typeof v === 'number' && Number.isFinite(v)) out[k] = Math.max(-10000, Math.min(10000, v));
+    else if (typeof v === 'string' && v.length <= 60 && /^[\w #.,%()\-]*$/.test(v)) out[k] = v;
+  }
+  return out as Project['style'];
+}
 
 function ownProject(req: Request, res: Response): { user: User; project: Project } | undefined {
   const user = requireUser(req, res);
@@ -1492,7 +1777,7 @@ app.post('/api/video/:id/modify', async (req: Request, res: Response) => {
     return res.status(409).json({ error: 'busy', message: 'This video is still being processed.' });
   }
 
-  const lang = typeof req.body.language === 'string' && req.body.language ? req.body.language : original.language;
+  const lang = typeof req.body.language === 'string' && /^(auto|[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8})?)$/.test(req.body.language) ? req.body.language : original.language;
   const isRussian = String(lang || 'en').toLowerCase().startsWith('ru');
   const targetUser = own.user;
   const available = availableCredits(targetUser);
@@ -1511,9 +1796,10 @@ app.post('/api/video/:id/modify', async (req: Request, res: Response) => {
 
   let editFiles: string[] = [];
   if (Array.isArray(attachments) && attachments.length > 0) {
-    const urls = attachments.map((a: any) => (typeof a === 'string' ? a : a.uploadedUrl || a.url)).filter((u: any) => typeof u === 'string' && !u.startsWith('blob:'));
-    editFiles = urls.map((u: string) => path.resolve(__dirname, u.replace(/^https?:\/\/[^/]+/, '').replace(/^\/api\//, '').replace(/^\//, '')))
-      .filter((p: string) => p.startsWith(UPLOADS_DIR) && fs.existsSync(p) && /\.(png|jpe?g|webp|heic)$/i.test(p));
+    // only this user's own uploaded images (never work folders, other users' files or rendered masters)
+    const urls = attachments.slice(0, 20).map((a: any) => (typeof a === 'string' ? a : a && (a.uploadedUrl || a.url))).filter((u: any) => typeof u === 'string' && !u.startsWith('blob:'));
+    editFiles = urls.map((u: string) => ownedUploadPath(own.user.user_id, u))
+      .filter((p: string | null): p is string => !!p && /\.(png|jpe?g|webp|heic)$/i.test(p));
   }
 
   const projectId = `proj_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
@@ -1576,7 +1862,7 @@ app.post('/api/video/:id/modify', async (req: Request, res: Response) => {
   }
 
   res.json({
-    ...presentProject(newProject, targetUser),
+    ...ownerView(presentProject(newProject, targetUser)),
     remaining_credits: targetUser.credits,
     available_credits: availableCredits(targetUser),
   });
@@ -1584,10 +1870,9 @@ app.post('/api/video/:id/modify', async (req: Request, res: Response) => {
 
 // Export Video Project
 app.post('/api/video/:id/export', (req: Request, res: Response) => {
-  const project = db.projects[req.params.id];
-  if (!project) {
-    return res.status(404).json({ error: 'Project not found' });
-  }
+  const own = ownProject(req, res);
+  if (!own) return;
+  const project = own.project;
   res.json({
     download_url: project.video_url || '',
     project_id: project.id,
@@ -1599,7 +1884,7 @@ app.post('/api/video/:id/export', (req: Request, res: Response) => {
 app.get('/api/videos', (req: Request, res: Response) => {
   const me = requireUser(req, res);
   if (!me) return;
-  const list = liveUserProjects(me.user_id).map((p) => presentProject(p, me));
+  const list = liveUserProjects(me.user_id).map((p) => ownerView(presentProject(p, me)));
   res.json({ projects: list, retention_days: retentionDaysFor(me, getRetentionSettings(db)) });
 });
 
@@ -1608,7 +1893,7 @@ app.get('/api/videos/user/:userId', (req: Request, res: Response) => {
   if (!me) return;
   if (req.params.userId !== me.user_id) return res.status(403).json({ error: 'forbidden' });
   const userId = me.user_id;
-  const list = liveUserProjects(userId).map((p) => presentProject(p, me));
+  const list = liveUserProjects(userId).map((p) => ownerView(presentProject(p, me)));
   res.json({ projects: list, retention_days: retentionDaysFor(me, getRetentionSettings(db)) });
 });
 
@@ -1619,7 +1904,7 @@ app.patch('/api/videos/:id', (req: Request, res: Response) => {
   if (typeof req.body.prompt === 'string') project.prompt = req.body.prompt.slice(0, 4000);
   project.updated_at = new Date().toISOString();
   saveDb();
-  res.json(project);
+  res.json(ownerView(presentProject(project, own.user)));
 });
 
 app.delete('/api/videos/:id', (req: Request, res: Response) => {
@@ -1639,11 +1924,42 @@ app.delete('/api/videos/:id', (req: Request, res: Response) => {
 function uploadGate(req: Request, res: Response, next: any) {
   const user = requireUser(req, res);
   if (!user) return;
-  if (!rateOk(`upl:${user.user_id}`, 120, 60 * 60_000)) return res.status(429).json({ error: 'rate_limited', message: 'Too many uploads. Please wait a bit.' });
+  if (!rateOk(`upl:${user.user_id}`, 600, 60 * 60_000)) return res.status(429).json({ error: 'rate_limited', message: 'Too many uploads. Please wait a bit.' });
   const why = restriction(user);
   if (why) return res.status(403).json({ error: 'account_restricted', message: why });
+  // Disk-fill protection: refuse when the disk is nearly full or this user's daily volume is used up.
+  const declared = Number(req.headers['content-length'] || 0);
+  if (freeBytes(UPLOADS_DIR) - declared < MIN_FREE_BYTES) {
+    return res.status(507).json({ error: 'storage_full', message: 'Uploads are paused for a moment. Please try again later.' });
+  }
+  if (declared > uploadVolumeLeft(user.user_id)) {
+    return res.status(429).json({ error: 'upload_quota', message: 'Daily upload limit reached. Please try again tomorrow.' });
+  }
   (req as any).nindUser = user;
   next();
+}
+
+/** Check that a finished upload is real media of an allowed kind, then run moderation and the thumbnail. */
+async function acceptUpload(user: User, file: string, originalName: string, res: Response, mime?: string): Promise<string | undefined | false> {
+  try {
+    return await mediaSem.run(async () => {
+      const bad = await validateMediaFile(file, originalName);
+      if (bad) {
+        try { fs.unlinkSync(file); } catch (_) {}
+        console.warn(`[upload] rejected (${bad})`);
+        res.status(415).json({ error: 'invalid_media', reason: bad, message: 'This file is not a supported video, image or audio file (or it is too long / too large).' });
+        return false;
+      }
+      if (!(await uploadAllowed(user, file, res))) return false;
+      recordUploadOwner(file, user.user_id);
+      saveDb();
+      return (await makeUploadThumbnail(file, originalName, mime)) || undefined;
+    });
+  } catch (e: any) {
+    try { fs.unlinkSync(file); } catch (_) {}
+    if (!res.headersSent) res.status(503).json({ error: 'server_busy', message: 'The server is busy. Please try again in a minute.' });
+    return false;
+  }
 }
 
 app.post('/api/upload', uploadGate, upload.single('file'), async (req: Request, res: Response) => {
@@ -1651,96 +1967,123 @@ app.post('/api/upload', uploadGate, upload.single('file'), async (req: Request, 
     return res.status(400).json({ error: 'No file uploaded' });
   }
   const upUser: User = (req as any).nindUser;
-  if (!(await uploadAllowed(upUser, req.file.path, res))) return;
+  addUploadVolume(upUser.user_id, req.file.size);
+  const thumb = await acceptUpload(upUser, req.file.path, req.file.originalname, res, req.file.mimetype);
+  if (thumb === false) return;
   const fileUrl = `/api/uploads/${req.file.filename}`;
-  const thumbnailUrl = await makeUploadThumbnail(req.file.path, req.file.originalname, req.file.mimetype);
   res.json({
     url: fileUrl,
     file_url: fileUrl,
     filename: req.file.filename,
     size: req.file.size,
-    ...(thumbnailUrl ? { thumbnail_url: thumbnailUrl } : {}),
+    ...(thumb ? { thumbnail_url: thumb } : {}),
   });
 });
 
 // Chunked Uploads
+const MAX_OPEN_CHUNK_SESSIONS = 5;
+function dropChunkSession(id: string) {
+  const s = db.chunk_uploads[id] as any;
+  if (!s) return;
+  for (const c of Object.values(s.chunks || {})) { try { fs.unlinkSync(String(c)); } catch (_) {} }
+  delete db.chunk_uploads[id];
+}
 app.post('/api/upload/init', (req: Request, res: Response) => {
   const user = requireUser(req, res);
   if (!user) return;
   const why = restriction(user);
   if (why) return res.status(403).json({ error: 'account_restricted', message: why });
-  const { filename, total_chunks } = req.body;
+  if (!rateOk(`uplinit:${user.user_id}`, 60, 60 * 60_000)) return res.status(429).json({ error: 'rate_limited', message: 'Too many uploads. Please wait a bit.' });
+  const { filename, total_chunks } = req.body || {};
   // basename only + media extension only (prevents ../ path traversal when the chunks are assembled)
   const safeName = path.basename(String(filename || 'file.bin')).replace(/[^\w.\-]+/g, '_').slice(-80);
   if (!UPLOAD_EXT.test(safeName)) return res.status(415).json({ error: 'unsupported_file_type', message: 'Please upload a video, image or audio file.' });
   const chunks = Math.floor(Number(total_chunks) || 1);
   if (chunks < 1 || chunks > 200) return res.status(400).json({ error: 'invalid_chunks' });
+  // at most a few open sessions per user; the oldest abandoned one is dropped (with its chunk files)
+  const mine = Object.entries(db.chunk_uploads).filter(([, v]: any) => v.user_id === user.user_id)
+    .sort((a: any, b: any) => (a[1].created || 0) - (b[1].created || 0));
+  while (mine.length >= MAX_OPEN_CHUNK_SESSIONS) dropChunkSession(mine.shift()![0]);
   const uploadId = `upl_${crypto.randomBytes(8).toString('hex')}`;
   db.chunk_uploads[uploadId] = {
     total_chunks: chunks,
     chunks: {},
     filename: safeName,
     user_id: user.user_id,
+    bytes: 0,
+    created: Date.now(),
   } as any;
   saveDb();
   res.json({ upload_id: uploadId });
 });
 
-app.post('/api/upload/chunk', uploadGate, upload.single('chunk'), (req: Request, res: Response) => {
-  const { upload_id, chunk_index } = req.body;
-  const uploadSession = db.chunk_uploads[upload_id] as any;
+app.post('/api/upload/chunk', uploadGate, chunkUpload.single('chunk'), (req: Request, res: Response) => {
+  const { upload_id, chunk_index } = req.body || {};
+  const uploadSession = typeof upload_id === 'string' ? (db.chunk_uploads[upload_id] as any) : undefined;
   const idx = Number(chunk_index);
   if (!uploadSession || !req.file || uploadSession.user_id !== (req as any).nindUser.user_id || !Number.isInteger(idx) || idx < 0 || idx >= uploadSession.total_chunks) {
     if (req.file) { try { fs.unlinkSync(req.file.path); } catch (_) {} }
     return res.status(400).json({ error: 'Invalid upload session or chunk' });
   }
-
+  // a re-sent chunk replaces the old file (no orphans) and the session can't grow past the upload size limit
+  const prev = uploadSession.chunks[idx];
+  if (prev) {
+    try { uploadSession.bytes -= fs.statSync(prev).size; } catch (_) {}
+    try { fs.unlinkSync(prev); } catch (_) {}
+  }
+  uploadSession.bytes = (uploadSession.bytes || 0) + req.file.size;
+  addUploadVolume((req as any).nindUser.user_id, req.file.size);
+  if (uploadSession.bytes > MAX_UPLOAD_BYTES) {
+    try { fs.unlinkSync(req.file.path); } catch (_) {}
+    dropChunkSession(upload_id);
+    saveDb();
+    return res.status(413).json({ error: 'file_too_large', message: 'The file is too large (max 500 MB).' });
+  }
   uploadSession.chunks[idx] = req.file.path;
-  res.json({ success: true, chunk_index });
+  res.json({ success: true, chunk_index: idx });
 });
 
-app.post('/api/upload/complete', (req: Request, res: Response) => {
+app.post('/api/upload/complete', async (req: Request, res: Response) => {
   const user = requireUser(req, res);
   if (!user) return;
-  const uploadId = (req.query.upload_id as string) || req.body.upload_id;
+  const uploadId = String((req.query.upload_id as string) || (req.body && req.body.upload_id) || '');
   const session = db.chunk_uploads[uploadId] as any;
   if (!session || session.user_id !== user.user_id) return res.status(404).json({ error: 'Upload session not found' });
   for (let i = 0; i < session.total_chunks; i++) {
     const c = session.chunks[i];
     if (!c || !fs.existsSync(c)) return res.status(400).json({ error: 'missing_chunks', message: 'The upload is incomplete. Please try again.' });
   }
+  if (freeBytes(UPLOADS_DIR) - (session.bytes || 0) < MIN_FREE_BYTES) {
+    return res.status(507).json({ error: 'storage_full', message: 'Uploads are paused for a moment. Please try again later.' });
+  }
+  // claim the session first so two parallel "complete" calls can't assemble the same chunks
+  delete db.chunk_uploads[uploadId];
   const finalName = `${Date.now()}_${crypto.randomBytes(4).toString('hex')}_${path.basename(session.filename)}`;
   const finalPath = path.join(UPLOADS_DIR, finalName);
-  const writeStream = fs.createWriteStream(finalPath);
-
-  for (let i = 0; i < session.total_chunks; i++) {
-    const chunkPath = session.chunks[i];
-    if (chunkPath && fs.existsSync(chunkPath)) {
-      const data = fs.readFileSync(chunkPath);
-      writeStream.write(data);
-      try {
-        fs.unlinkSync(chunkPath);
-      } catch (_) {}
+  try {
+    const { pipeline } = await import('stream/promises');
+    const ws = fs.createWriteStream(finalPath);
+    for (let i = 0; i < session.total_chunks; i++) {
+      await pipeline(fs.createReadStream(session.chunks[i]), ws, { end: false });
     }
+    await new Promise<void>((resolve, reject) => { ws.on('error', reject); ws.end(() => resolve()); });
+  } catch (err) {
+    console.error('Failed to assemble chunked upload:', (err as any)?.message || err);
+    try { fs.unlinkSync(finalPath); } catch (_) {}
+    for (const c of Object.values(session.chunks || {})) { try { fs.unlinkSync(String(c)); } catch (_) {} }
+    saveDb();
+    return res.status(500).json({ error: 'Failed to assemble upload' });
   }
-  delete db.chunk_uploads[uploadId];
+  for (const c of Object.values(session.chunks || {})) { try { fs.unlinkSync(String(c)); } catch (_) {} }
   saveDb();
-
+  const thumb = await acceptUpload(user, finalPath, session.filename, res);
+  if (thumb === false) return;
   const fileUrl = `/api/uploads/${finalName}`;
-  writeStream.on('error', (err) => {
-    console.error('Failed to assemble chunked upload:', err);
-    if (!res.headersSent) res.status(500).json({ error: 'Failed to assemble upload' });
-  });
-  writeStream.end(async () => {
-    if (res.headersSent) return;
-    if (!(await uploadAllowed(user, finalPath, res))) return;
-    const thumbnailUrl = await makeUploadThumbnail(finalPath, session.filename);
-    res.json({
-      url: fileUrl,
-      file_url: fileUrl,
-      filename: finalName,
-      ...(thumbnailUrl ? { thumbnail_url: thumbnailUrl } : {}),
-    });
+  res.json({
+    url: fileUrl,
+    file_url: fileUrl,
+    filename: finalName,
+    ...(thumb ? { thumbnail_url: thumb } : {}),
   });
 });
 
@@ -1757,8 +2100,8 @@ app.post('/api/voice/transcribe', notAvailable);
 function publicUrl(req: Request) {
   const env = (process.env.PUBLIC_URL || '').replace(/\/+$/, '');
   if (env) return env;
-  const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'http';
-  return `${proto}://${req.headers['x-forwarded-host'] || req.headers.host}`;
+  // no PUBLIC_URL (local dev): req.protocol honours "trust proxy"; raw X-Forwarded-* headers are never trusted
+  return `${req.protocol || 'http'}://${req.get('host') || 'localhost'}`;
 }
 
 /** New subscription month: unused subscription credits of the previous month expire, purchased/welcome credits stay. */
@@ -1830,6 +2173,10 @@ function processWhopEvent(evt: any): string {
     if (topup || pick.meta(d).nind_topup) {
       const pack = topup || TOPUPS.find((t) => String(t.credits) === String(pick.meta(d).nind_topup));
       if (!pack) return 'ignored_unknown_topup';
+      if (!topup && !coversPrice(d, pack.price)) {
+        db.whop_unmatched!.push({ at: new Date().toISOString(), type, payment: payId, reason: 'metadata_topup_amount', variant: pick.variant(d) });
+        return 'ignored_unverified_amount';
+      }
       const user = findWhopUser(d);
       if (!user) { db.whop_unmatched!.push({ at: new Date().toISOString(), type, payment: payId, variant: pack.variantId, email: pick.email(d) }); return 'unmatched_user'; }
       // Purchased credits are not subscription credits: they never expire with the month.
@@ -1843,8 +2190,14 @@ function processWhopEvent(evt: any): string {
       console.log(`[whop] top-up ${payId} -> ${user.user_id} +${pack.credits} credits`);
       return 'topup_granted';
     }
-    const plan = planByVariant(pick.variant(d)) || PLANS.find((p) => p.key === pick.meta(d).nind_plan);
+    const byVariant = planByVariant(pick.variant(d));
+    const plan = byVariant || PLANS.find((p) => p.key === pick.meta(d).nind_plan);
     if (!plan) return 'ignored_unknown_plan';
+    // a payment for some other Whop product carrying our metadata must not unlock a plan it didn't pay for
+    if (!byVariant && !coversPrice(d, Math.min(plan.price, plan.tier === 'starter' ? STARTER_INTRO.price : plan.price))) {
+      db.whop_unmatched!.push({ at: new Date().toISOString(), type, payment: payId, reason: 'metadata_plan_amount', variant: pick.variant(d) });
+      return 'ignored_unverified_amount';
+    }
     const user = findWhopUser(d);
     if (!user) { db.whop_unmatched!.push({ at: new Date().toISOString(), type, payment: payId, variant: plan.variantId, email: pick.email(d) }); return 'unmatched_user'; }
     // First paid payment on the hidden intro price ($12.99) uses up one intro slot (once per user).
@@ -1874,6 +2227,9 @@ function processWhopEvent(evt: any): string {
     return 'granted';
   }
   if (type.startsWith('membership.')) {
+    // memberships of other Whop products (same company) never change nind subscriptions
+    const variant = pick.variant(d);
+    if (variant && !planByVariant(variant) && !topUpByVariant(variant)) return 'ignored_foreign_variant';
     const user = findWhopUser(d);
     if (!user) return 'unmatched_user';
     const mem = pick.membership(d);
@@ -1881,9 +2237,11 @@ function processWhopEvent(evt: any): string {
     const status = String(d.status || '');
     if (type === 'membership.activated' || status === 'active' || status === 'trialing') {
       const plan = planByVariant(pick.variant(d));
-      if (plan && user.plan_key !== plan.key && type === 'membership.activated') activateSubscription(user, plan, mem); // credits come with payment.succeeded
+      // credits come with payment.succeeded; an intro-price membership keeps the watermark (intro month)
+      if (plan && user.plan_key !== plan.key && type === 'membership.activated') activateSubscription(user, plan, mem, { intro_period: isIntroVariant(variant) && !user.ever_subscribed });
       else if (mem) user.whop_membership_id = mem;
-      if (status === 'active' || type === 'membership.activated') user.subscription_status = 'active';
+      // "active" lifts the watermark: only for an account that really has a nind plan
+      if ((status === 'active' || type === 'membership.activated') && user.plan_key) user.subscription_status = 'active';
       user.cancel_at_period_end = !!d.cancel_at_period_end;
       if (d.renewal_period_end) user.period_end = new Date(typeof d.renewal_period_end === 'number' ? d.renewal_period_end * 1000 : d.renewal_period_end).toISOString();
       return 'active';
@@ -2000,7 +2358,7 @@ app.get('/api/subscription/status/:sessionId', (req: Request, res: Response) => 
   const user = db.users[chk.user_id];
   const paid = !!user && user.subscription_status === 'active' && user.plan_key === chk.plan_key;
   const expired = !paid && Date.now() - Date.parse(chk.created_at) > 2 * DAY;
-  res.json({ status: paid ? 'active' : expired ? 'expired' : 'pending', payment_status: paid ? 'paid' : 'unpaid', plan: chk.plan_key, credits: user?.credits });
+  res.json({ status: paid ? 'active' : expired ? 'expired' : 'pending', payment_status: paid ? 'paid' : 'unpaid', plan: chk.plan_key, ...(me ? { credits: user?.credits } : {}) });
 });
 
 // Credit top-up (subscribers only): one-time Whop checkout for a fixed pack; credits arrive with payment.succeeded.
@@ -2030,12 +2388,36 @@ app.put('/api/users/:userId', (req: Request, res: Response) => {
   // whitelist of profile fields the client may change (never balance, plan, email or ids)
   const body = req.body || {};
   const safe: Record<string, any> = {};
+  // plain text only: control characters (incl. RTL overrides / zero-width tricks) removed, bounded lengths
+  const clean = (v: string, max: number) => v.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, (c) => (c === '\n' ? '\n' : '')).trim().slice(0, max);
   for (const k of ['username', 'name', 'bio', 'language', 'picture', 'avatar']) {
-    if (typeof body[k] === 'string') safe[k] = body[k].slice(0, k === 'bio' ? 1000 : 500);
+    if (typeof body[k] === 'string') safe[k] = k === 'picture' || k === 'avatar' ? body[k].trim().slice(0, 500) : clean(body[k], k === 'bio' ? 1000 : k === 'language' ? 16 : 80);
+  }
+  if (typeof body.bio === 'string') safe.bio = clean(body.bio, 1000);
+  if (safe.name !== undefined) safe.name = String(safe.name).replace(/\n/g, ' ');
+  if (safe.language !== undefined && !/^[a-zA-Z-]{2,16}$/.test(safe.language)) delete safe.language;
+  if (safe.username !== undefined) {
+    const un = String(safe.username).replace(/\n/g, '');
+    // validated only when it changes (older accounts may carry e-mail-derived names)
+    if (un === user.username) delete safe.username;
+    else {
+      if (!/^[\p{L}\p{N}_.-]{2,30}$/u.test(un)) return res.status(400).json({ error: 'invalid_username', message: 'Username: 2-30 letters, digits, "_", "." or "-".' });
+      const lower = un.toLowerCase();
+      if (Object.values(db.users).some((u) => u.user_id !== user.user_id && String(u.username || '').toLowerCase() === lower)) {
+        return res.status(409).json({ error: 'username_taken', message: 'This username is already taken.' });
+      }
+      safe.username = un;
+    }
   }
   for (const k of ['picture', 'avatar']) {
-    // own uploads or Google profile photos only (no javascript:/data: URLs)
-    if (safe[k] && !/^(\/api\/uploads\/|\/assets\/|https:\/\/[a-z0-9.-]+\.googleusercontent\.com\/|https?:\/\/[^/]+\/api\/uploads\/)/i.test(safe[k])) delete safe[k];
+    // this user's own uploads, our static assets or Google profile photos only (no javascript:/data:/foreign hosts)
+    const v = safe[k];
+    if (!v) continue;
+    const own = ownedUploadPath(user.user_id, v);
+    if (own) safe[k] = uploadRef(own);
+    else if (/^\/assets\/[\w./-]+$/.test(v) && !v.includes('..')) safe[k] = v;
+    else if (/^https:\/\/[a-z0-9-]+\.googleusercontent\.com\/[^\s"'<>]*$/i.test(v)) safe[k] = v;
+    else delete safe[k];
   }
   const nextName = typeof safe.name === 'string' ? safe.name.trim() : undefined;
   if (nextName) {
@@ -2064,10 +2446,12 @@ app.get('/api/users/:userId', (req: Request, res: Response) => {
 });
 
 app.get('/api/users/check-username/:username', (req: Request, res: Response) => {
-  const username = req.params.username.toLowerCase();
-  const exclude = req.query.exclude_user_id as string;
+  const me = requireUser(req, res);
+  if (!me) return;
+  if (!rateOk(`uname:${me.user_id}`, 60, 60_000)) return res.status(429).json({ error: 'rate_limited' });
+  const username = String(req.params.username || '').toLowerCase().slice(0, 60);
   const taken = Object.values(db.users).some(
-    (u) => u.username.toLowerCase() === username && u.user_id !== exclude
+    (u) => String(u.username || '').toLowerCase() === username && u.user_id !== me.user_id
   );
   res.json({ available: !taken });
 });
@@ -2140,17 +2524,17 @@ async function sendSupportMail(entry: SupportRequest): Promise<boolean> {
 // Body: { email, subject, message, user_id?, faq_id? }
 app.post('/api/support', async (req: Request, res: Response) => {
   const email = String(req.body?.email || '').trim().toLowerCase();
-  const subject = String(req.body?.subject || 'Help & Support').trim().slice(0, 200) || 'Help & Support';
+  const subject = String(req.body?.subject || 'Help & Support').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 200) || 'Help & Support';
   const message = String(req.body?.message || '').trim().slice(0, 5000);
   const userId = sessionUser(req)?.user_id;
   const faqId = String(req.body?.faq_id || '').trim().slice(0, 80) || undefined;
-  if (!email || !email.includes('@') || email.length > 200) {
+  if (!email || email.length > 200 || !/^[^\s@<>",;]+@[^\s@<>",;]+\.[^\s@<>",;]+$/.test(email)) {
     return res.status(400).json({ error: 'invalid_email', message: 'Please enter a valid email address.' });
   }
   if (!message) {
     return res.status(400).json({ error: 'invalid_message', message: 'Please write a short message.' });
   }
-  if (!supportRateOk(email) || !supportRateOk(`ip:${clientIp(req)}`)) {
+  if (!supportRateOk(email) || !supportRateOk(`ip:${clientIp(req)}`) || !rateOk('support:global', Number(process.env.SUPPORT_GLOBAL_PER_HOUR || 200), 3600_000)) {
     return res.status(429).json({ error: 'rate_limited', message: 'Please wait a few minutes before sending another message.' });
   }
   const entry: SupportRequest = {
@@ -2165,6 +2549,7 @@ app.post('/api/support', async (req: Request, res: Response) => {
   };
   if (!db.support_requests) db.support_requests = [];
   db.support_requests.push(entry);
+  if (db.support_requests.length > 5000) db.support_requests.splice(0, db.support_requests.length - 5000);
   saveDb();
   const emailed = await sendSupportMail(entry);
   if (emailed) {
@@ -2218,18 +2603,37 @@ async function startServer() {
     console.error('[http] unhandled error:', msg);
     res.status(500).json({ error: 'server_error', message: 'Something went wrong. Please try again.' });
   });
-  if (process.env.NODE_ENV === 'production' && fs.existsSync(path.resolve(__dirname, 'dist'))) {
-    app.use(express.static(path.resolve(__dirname, 'dist'), { index: false }));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.resolve(__dirname, 'dist/index.html'));
+  const HOST = process.env.HOST || '0.0.0.0';
+  /** Slow-client protection (slowloris): headers must arrive quickly; a whole request may take at most 15 min (big uploads). */
+  const harden = (srv: import('http').Server) => {
+    srv.headersTimeout = 20_000;
+    srv.requestTimeout = 15 * 60_000;
+    srv.keepAliveTimeout = 10_000;
+    srv.maxHeadersCount = 100;
+    return srv;
+  };
+  const distDir = path.resolve(__dirname, 'dist');
+  const httpsDeploy = /^https:\/\//i.test(process.env.PUBLIC_URL || '');
+  // The Vite dev server must never face the internet: on an https deployment the built app is served even if
+  // NODE_ENV was forgotten.
+  const serveBuilt = fs.existsSync(distDir) && (process.env.NODE_ENV === 'production' || httpsDeploy);
+  if (!serveBuilt && httpsDeploy) console.error('⚠️  PUBLIC_URL is https but there is no dist/ build: running the DEV server on a public URL. Run `npm run build` and NODE_ENV=production.');
+  if (serveBuilt) {
+    if (process.env.NODE_ENV !== 'production') console.warn('⚠️  https PUBLIC_URL without NODE_ENV=production: serving the built app from dist/ anyway.');
+    app.use(express.static(distDir, { index: false, dotfiles: 'deny', redirect: false }));
+    app.get('*', (req, res) => {
+      // a missing file (has an extension) is a real 404, not the app page
+      if (path.extname(req.path)) return res.status(404).type('text/plain').send('Not found');
+      res.sendFile(path.resolve(distDir, 'index.html'));
     });
-    app.listen(PORT, '0.0.0.0', () => {
+    const srv = app.listen(PORT, HOST, () => {
       console.log(`🚀 nind ai server running on port ${PORT}`);
     });
+    harden(srv);
   } else {
     // In dev mode, attach Vite HMR to HTTP server on port 3000
     const http = await import('http');
-    const httpServer = http.createServer(app);
+    const httpServer = harden(http.createServer(app));
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
@@ -2248,12 +2652,41 @@ async function startServer() {
       },
       appType: 'spa',
     });
+    app.use(devServerGuard());
     app.use(vite.middlewares);
 
-    httpServer.listen(PORT, '0.0.0.0', () => {
+    httpServer.listen(PORT, HOST, () => {
       console.log(`🚀 nind ai server running on port ${PORT}`);
     });
   }
+}
+
+/**
+ * The Vite dev middleware serves ANY file under the project folder (db.json, server code, package files...).
+ * Only what the dev app needs gets through: app source under /src, Vite internals, pre-bundled deps, files of
+ * public/ and extension-less SPA routes.
+ */
+function devServerGuard() {
+  const publicDir = path.resolve(__dirname, 'public');
+  const deny = (res: Response) => res.status(404).type('text/plain').send('Not found');
+  return (req: Request, res: Response, next: any) => {
+    let p = '';
+    try { p = decodeURIComponent(req.path); } catch { return deny(res); }
+    if (p.includes('..') || p.includes('\\') || p.includes('\0') || /\/\./.test(p.replace(/^\/node_modules\/\.vite\//, '/node_modules/vite-deps/'))) return deny(res);
+    if (p === '/' || p === '/index.html') return next();
+    if (/^\/(data|uploads|tools|models|pyenv|scratch|admin|admin-dist|dist|fonts|shots|backups)(\/|$)/i.test(p)) return deny(res);
+    if (p.startsWith('/src/') || p === '/@vite/client' || p.startsWith('/@vite/') || p === '/@react-refresh' || p.startsWith('/@id/')) return next();
+    if (p.startsWith('/node_modules/.vite/') || p.startsWith('/node_modules/vite/')) return next();
+    if (p.startsWith('/@fs/')) return /\/node_modules\//.test(p) && /\.(m?js|cjs|css|woff2?|ttf|svg|png)$/i.test(p) ? next() : deny(res);
+    // files of public/ (favicon, manifest, boot.js, icons...)
+    if (path.extname(p)) {
+      const f = path.resolve(publicDir, '.' + p);
+      if (f.startsWith(publicDir + path.sep) && fs.existsSync(f)) return next();
+      return deny(res);
+    }
+    if (p.startsWith('/node_modules') || p.startsWith('/@')) return deny(res);
+    return next(); // SPA route -> index.html
+  };
 }
 
 startServer().catch((err) => {

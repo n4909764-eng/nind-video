@@ -5,7 +5,7 @@ import { useNavigate, Link } from "react-router-dom";
 import { Plus, ArrowUp, X, Loader2, Search, ChevronRight, ChevronLeft, Check, MoreVertical, Download, Edit2, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import axios from "axios";
-import { getSessionToken, clearSession } from "../lib/session";
+import { clearSession, logoutServer } from "../lib/session";
 import ProfilePage from "../components/custom/ProfilePage";
 import UserAvatar from "../components/custom/UserAvatar";
 import StyleDetailPopup from "../components/custom/StyleDetailPopup";
@@ -1408,11 +1408,7 @@ export const MainPage = () => {
         }
       }
       
-      const response = await axios.post(`${API}/video/generate`, requestData, {
-        headers: {
-          'Authorization': `Bearer ${user.token}`
-        }
-      });
+      const response = await axios.post(`${API}/video/generate`, requestData);
       
       console.log(`[SUBMIT] Response ID: ${response.data.id}`);
       
@@ -1546,8 +1542,7 @@ export const MainPage = () => {
 
   const handleLogout = () => {
     setUser(null);
-    const sessionToken = getSessionToken();
-    if (sessionToken) axios.post(`${API}/auth/logout`, {}, { headers: { Authorization: `Bearer ${sessionToken}` } }).catch(() => {});
+    logoutServer();
     clearSession();
     localStorage.removeItem("slind_user");
     setShowProfile(false);

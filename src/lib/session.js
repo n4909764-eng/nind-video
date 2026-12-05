@@ -1,20 +1,21 @@
-// Server-side session token (issued by /api/auth/verify-code and Google sign-in).
-// Every /api request carries it as "Authorization: Bearer <token>"; the server never trusts user ids from the client.
+// Sessions live in an HttpOnly cookie set by the server (/api/auth/verify-code, Google sign-in).
+// JavaScript never sees the token, so an injected script can't steal it. The server never trusts user ids
+// from the client. Older builds kept the token in localStorage: it is moved into the cookie once, then deleted.
 import axios from "axios";
 
-const KEY = "slind_session_token";
+const LEGACY_KEY = "slind_session_token";
 
-export const getSessionToken = () => {
-  try { return localStorage.getItem(KEY) || ""; } catch (_) { return ""; }
-};
+/** Kept for compatibility: the browser no longer holds a readable token. */
+export const getSessionToken = () => "";
 
-export const setSessionToken = (token) => {
-  try { if (token) localStorage.setItem(KEY, token); else localStorage.removeItem(KEY); } catch (_) { /* ignore */ }
+/** Kept for compatibility: tokens are no longer stored client-side (any stale copy is removed). */
+export const setSessionToken = () => {
+  try { localStorage.removeItem(LEGACY_KEY); } catch (_) { /* ignore */ }
 };
 
 export const clearSession = () => {
   try {
-    localStorage.removeItem(KEY);
+    localStorage.removeItem(LEGACY_KEY);
     localStorage.removeItem("slind_user");
   } catch (_) { /* ignore */ }
 };
@@ -35,13 +36,33 @@ const onAuthRequired = () => {
   if (!window.location.pathname.startsWith("/auth")) window.location.assign("/auth");
 };
 
+/** Server-side logout: revokes the session and clears the cookie. */
+export const logoutServer = (all = false) =>
+  fetch(all ? "/api/auth/logout-all" : "/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
+
+let migration = null;
+
 export function installSessionInterceptors() {
-  axios.interceptors.request.use((config) => {
-    const t = getSessionToken();
-    if (t && isApi(config.url)) {
-      config.headers = config.headers || {};
-      config.headers.Authorization = `Bearer ${t}`;
-    }
+  const origFetch = window.fetch.bind(window);
+  // one-time move of a legacy localStorage token into the HttpOnly cookie; API calls wait for it
+  let legacy = "";
+  try { legacy = localStorage.getItem(LEGACY_KEY) || ""; } catch (_) { /* ignore */ }
+  if (legacy) {
+    migration = origFetch("/api/auth/migrate", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { Authorization: `Bearer ${legacy}` },
+    })
+      .catch(() => null)
+      .finally(() => {
+        try { localStorage.removeItem(LEGACY_KEY); } catch (_) { /* ignore */ }
+        migration = null;
+      });
+  }
+
+  axios.interceptors.request.use(async (config) => {
+    if (migration && isApi(config.url)) await migration;
+    if (isApi(config.url)) config.withCredentials = true;
     return config;
   });
   axios.interceptors.response.use(
@@ -51,15 +72,9 @@ export function installSessionInterceptors() {
       return Promise.reject(err);
     }
   );
-  const origFetch = window.fetch.bind(window);
-  window.fetch = (input, init = {}) => {
+  window.fetch = async (input, init = {}) => {
     const url = typeof input === "string" ? input : input?.url;
-    const t = getSessionToken();
-    if (t && isApi(url)) {
-      const headers = new Headers(init.headers || (typeof input !== "string" ? input.headers : undefined) || {});
-      headers.set("Authorization", `Bearer ${t}`);
-      init = { ...init, headers };
-    }
+    if (migration && isApi(url)) await migration;
     return origFetch(input, init);
   };
 }

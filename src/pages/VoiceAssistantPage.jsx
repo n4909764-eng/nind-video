@@ -219,9 +219,7 @@ const VoiceAssistantPage = () => {
         requestData.product_images = uploadedUrls;
       }
 
-      const response = await axios.post(`${API}/video/generate`, requestData, {
-        headers: { Authorization: `Bearer ${user.token}` },
-      });
+      const response = await axios.post(`${API}/video/generate`, requestData);
       toast.success('Генерация началась!');
       navigate(`/video/${response.data.id}`);
     } catch (err) {
