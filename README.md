@@ -157,3 +157,17 @@ Run it under systemd (`Restart=always`, `WorkingDirectory=` this folder, `Enviro
 Data lives in `data/db.json` (single JSON file, atomic writes, daily snapshots in `data/backups/`, 14 kept) and `uploads/`. Back both up off the machine. Run one server process only (the JSON database is not multi-process safe).
 
 Finished videos are kept for a plan-based period (defaults: free 7 days, $12.99 intro 14 days, Starter / Starter+ 30 days, Creator 90 days), counted from creation. A downgrade or expiry shortens the window but never wipes instantly (at least 3 days' grace). The first time the cleanup runs, videos already past the new window also get that grace, so deploying the feature does not wipe existing libraries immediately. The daily cleanup (also at startup) removes expired files and marks the project deleted; billing and credit history stay. Defaults are in `.env`; the admin panel (Finance) can change them. `data/backups/` snapshots younger than 14 days are never deleted by this job.
+
+
+## Referral program
+
+- Every account has a stable invite code; the Upgrade page shows a "Get 35% Off / Invite someone" banner and an invite popup
+  with `https://<your origin>/?ref=CODE`.
+- `?ref=` is kept for 30 days (localStorage + cookie `nind_ref`) and sent when a NEW account is created (e-mail code or Google sign-in).
+  A random per-browser id (`nind_device`) is sent too.
+- Each qualifying signup gives the inviter one reward. A reward unlocks the existing hidden Starter intro price
+  (`WHOP_PLAN_STARTER_INTRO`, $12.99 first 30 days, then $20), first purchase only, with the watermark. Rewards are not limited by the intro slot cap.
+  The reward is consumed only by the Whop webhook on the paid intro payment (keyed by the Whop membership), never at checkout.
+- Anti-abuse: existing accounts and self/alias e-mails (+tags, Gmail dots) never count; disposable domains blocked; same IP or device
+  as the inviter or as an earlier referral blocked; max 5 rewards per inviter per day and 100 in total. IPs and device ids are stored only as salted hashes.
+- Admin panel: "Referral program" card with counts. Unit checks: `npx tsx tools/test-referral.ts`.

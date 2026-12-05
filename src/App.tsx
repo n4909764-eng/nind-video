@@ -14,10 +14,12 @@ import HelpSupportPage from "@/pages/HelpSupportPage";
 import SubscriptionSuccessPage from "@/pages/SubscriptionSuccessPage";
 import InfoLayout from "@/pages/info/InfoLayout";
 import { INFO_PAGES } from "@/pages/info/routes";
+import { captureReferral } from "@/utils/referral";
 
 // Initialize theme from localStorage before render
 if (typeof window !== "undefined") {
   initThemeFromStorage();
+  captureReferral();
 }
 
 function AppRouter() {

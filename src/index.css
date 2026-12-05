@@ -9589,3 +9589,90 @@ body {
 @media (max-width: 700px) {
   .video-storage-note { display: none; }
 }
+
+/* ===== NIN-32: referral banner under the Starter card + invite popup (dark, project style) ===== */
+.upgrade-pricing-cards.has-ref { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; }
+.upgrade-pricing-cards.has-ref.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.upgrade-pricing-cards.has-ref > .pricing-card { grid-row: 1; }
+.upgrade-pricing-cards.has-ref > .ref-banner { grid-column: 1; grid-row: 2; }
+@media (max-width: 900px) {
+  .upgrade-pricing-cards.has-ref, .upgrade-pricing-cards.has-ref.three { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .upgrade-pricing-cards.has-ref > .pricing-card, .upgrade-pricing-cards.has-ref > .ref-banner { grid-row: auto; grid-column: auto; }
+}
+.ref-hl {
+  display: inline-block; background: #FFFFFF; color: #000000; border-radius: 0;
+  padding: 0 6px; line-height: 1.2; margin: 0 1px;
+}
+.ref-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  width: 100%; text-align: left; cursor: pointer;
+  background: #1D1E20; color: #fff;
+  border: 0.5px solid rgba(255, 255, 255, 0.1); border-radius: 24px;
+  padding: 18px 20px 18px 24px;
+  font-family: inherit;
+  transition: background .15s ease, transform .15s ease;
+}
+.ref-banner:hover { background: #26272A; }
+.ref-banner:active { transform: scale(0.985); }
+.ref-banner:focus-visible { outline: 2px solid rgba(255, 255, 255, 0.7); outline-offset: 2px; }
+.ref-banner-text { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.ref-banner-title { font-size: 18px; font-weight: 700; line-height: 1.3; }
+.ref-banner-sub { font-size: 14px; color: rgba(255, 255, 255, 0.6); line-height: 1.35; }
+.ref-banner-chevron { width: 22px; height: 22px; flex-shrink: 0; color: rgba(255, 255, 255, 0.7); }
+
+.ref-overlay {
+  position: fixed; inset: 0; z-index: 1000;
+  display: flex; align-items: center; justify-content: center; padding: 16px;
+  background: rgba(0, 0, 0, 0.62);
+  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+  animation: returnOfferFade .25s ease both;
+}
+.ref-modal {
+  position: relative; width: 100%; max-width: 440px;
+  background: #1C1C1E; color: #fff; border-radius: 32px;
+  padding: 40px 24px 28px; text-align: center;
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55);
+  animation: returnOfferPop .38s cubic-bezier(.2, .9, .25, 1.12) both;
+}
+.ref-close {
+  position: absolute; top: 14px; right: 14px; width: 36px; height: 36px;
+  display: flex; align-items: center; justify-content: center;
+  background: transparent; border: none; border-radius: 50%; color: rgba(255, 255, 255, 0.6); cursor: pointer;
+}
+.ref-close:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
+.ref-modal-title { font-family: -apple-system, 'SF Pro Display', 'Inter', sans-serif; font-size: 26px; font-weight: 700; margin: 0 0 8px; }
+.ref-modal-sub { font-size: 16px; font-weight: 600; color: rgba(255, 255, 255, 0.85); margin: 0 0 22px; }
+.ref-unlocked {
+  display: flex; gap: 10px; align-items: flex-start; text-align: left;
+  background: rgba(255, 255, 255, 0.07); border-radius: 18px; padding: 12px 14px; margin: 0 0 16px;
+  font-size: 14px; line-height: 1.4;
+}
+.ref-unlocked-icon { width: 18px; height: 18px; flex-shrink: 0; margin-top: 3px; }
+.ref-unlocked b { display: block; font-size: 15px; margin-bottom: 3px; }
+.ref-unlocked-note { display: block; color: rgba(255, 255, 255, 0.6); }
+.ref-field {
+  display: flex; align-items: center; gap: 8px;
+  background: #2C2C2E; border-radius: 50px; padding: 6px 6px 6px 20px; margin: 0 0 18px;
+}
+.ref-link {
+  flex: 1; min-width: 0; text-align: left; font-size: 14px; color: rgba(255, 255, 255, 0.9);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: all;
+}
+.ref-copy {
+  flex-shrink: 0; min-width: 42px; height: 42px; padding: 0 12px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  background: #3A3A3C; color: #fff; border: none; border-radius: 50px; cursor: pointer;
+  font-size: 14px; font-weight: 600; transition: background .15s ease, transform .15s ease;
+}
+.ref-copy:hover:not(:disabled) { background: #48484A; }
+.ref-copy:active:not(:disabled) { transform: scale(0.95); }
+.ref-copy:disabled { opacity: .45; cursor: default; }
+.ref-copy.copied { background: #FFFFFF; color: #000000; }
+.ref-modal-text { font-size: 14px; line-height: 1.5; color: rgba(255, 255, 255, 0.6); margin: 0 auto; max-width: 360px; }
+@media (max-width: 480px) {
+  .ref-modal { padding: 36px 18px 22px; border-radius: 28px; }
+  .ref-modal-title { font-size: 23px; }
+  .ref-banner { padding: 16px 16px 16px 20px; }
+  .ref-banner-title { font-size: 17px; }
+}
+@media (prefers-reduced-motion: reduce) { .ref-overlay, .ref-modal { animation-duration: .01s; } }

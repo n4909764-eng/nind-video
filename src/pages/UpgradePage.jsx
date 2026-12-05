@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
-import { X, ChevronDown, Check, ChevronRight } from "lucide-react";
+import { X, ChevronDown, Check, ChevronRight, Copy } from "lucide-react";
 import { useAppLanguage } from "../utils/translations";
 import { apiErrorMessage } from "../utils/apiMessages";
 import { reviewText } from "../data/reviews.i18n";
@@ -189,9 +189,16 @@ const UpgradePage = () => {
   // Starter intro price ($12.99 first month) for the first 300 first-time subscribers; server decides.
   const [starterIntro, setStarterIntro] = useState(null);
   const [retention, setRetention] = useState({ free: 7, intro: 14, starter: 30, creator: 90 });
+  // Referral: banner under the Starter card + invite popup. "unlocked" = this user earned the $12.99 intro price.
+  const [refInfo, setRefInfo] = useState({ enabled: true, percent: 35, price: 12.99, regular: 20, unlocked: false });
+  const [refOpen, setRefOpen] = useState(false);
+  const [refData, setRefData] = useState(null); // { code } once loaded
+  const [refError, setRefError] = useState(false);
+  const [refCopied, setRefCopied] = useState(false);
+  const copiedTimer = useRef(null);
   useEffect(() => {
     let alive = true;
-    fetch(`${API}/subscription/offer`).then((r) => r.json()).then((d) => { if (!alive) return; setStarterIntro(d?.starter_intro || null); if (d?.retention) setRetention((prev) => ({ ...prev, ...d.retention })); }).catch(() => {});
+    fetch(`${API}/subscription/offer`).then((r) => r.json()).then((d) => { if (!alive) return; setStarterIntro(d?.starter_intro || null); if (d?.referral) setRefInfo((prev) => ({ ...prev, ...d.referral })); if (d?.retention) setRetention((prev) => ({ ...prev, ...d.retention })); }).catch(() => {});
     return () => { alive = false; };
   }, []);
 
@@ -212,6 +219,57 @@ const UpgradePage = () => {
       document.removeEventListener("keydown", onKey);
     };
   }, [proCreditsOpen]);
+
+  const signedInUser = () => {
+    try { const u = JSON.parse(localStorage.getItem("slind_user") || "null"); return u?.user_id || u?.id || ""; } catch (_) { return ""; }
+  };
+  const openReferral = () => {
+    if (!signedInUser()) { navigate("/auth"); return; }
+    setRefOpen(true);
+    setRefError(false);
+    setRefCopied(false);
+    fetch(`${API}/referral`).then((r) => (r.ok ? r.json() : Promise.reject(new Error("referral")))).then((d) => {
+      if (!d?.code) throw new Error("referral");
+      setRefData(d);
+      setRefInfo((prev) => ({ ...prev, unlocked: !!d.unlocked }));
+    }).catch(() => setRefError(true));
+  };
+  const closeReferral = () => { setRefOpen(false); setRefCopied(false); };
+  useEffect(() => {
+    if (!refOpen) return undefined;
+    const onKey = (e) => { if (e.key === "Escape") closeReferral(); };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [refOpen]);
+  useEffect(() => () => clearTimeout(copiedTimer.current), []);
+  const refLink = refData?.code ? `${window.location.origin}/?ref=${refData.code}` : "";
+  const copyRefLink = async () => {
+    if (!refLink) return;
+    let ok = false;
+    try { await navigator.clipboard.writeText(refLink); ok = true; } catch (_) { /* fall back below */ }
+    if (!ok) {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = refLink; ta.setAttribute("readonly", ""); ta.style.position = "fixed"; ta.style.opacity = "0";
+        document.body.appendChild(ta); ta.select(); ok = document.execCommand("copy"); document.body.removeChild(ta);
+      } catch (_) { /* ignore */ }
+    }
+    if (ok) {
+      setRefCopied(true);
+      clearTimeout(copiedTimer.current);
+      copiedTimer.current = setTimeout(() => setRefCopied(false), 1800);
+    }
+  };
+  // Puts a white box around one value inside a translated sentence (the same look as the intro price box).
+  const MARK = "\u0001";
+  const withBox = (raw, value) => {
+    const [a, b] = String(raw).split(MARK);
+    if (b === undefined) return raw;
+    const dollar = a.endsWith("$");
+    return (<>{dollar ? a.slice(0, -1) : a}<span className="ref-hl">{dollar ? "$" : ""}{value}</span>{b}</>);
+  };
+  const refPct = `${refInfo.percent}%`;
+  const refPrice = String(refInfo.price);
 
   // Opens the Whop checkout for the chosen plan; the server attaches the user id as checkout metadata.
   // opts lets "Try again" reopen exactly the same plan/credits/cycle the user left.
@@ -549,6 +607,32 @@ const UpgradePage = () => {
           onTryAgain={() => { const o = returnOffer; startCheckout(o.plan, { credits: o.credits, cycle: o.cycle }); }}
         />
       )}
+      {refOpen && (
+        <div className="ref-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) closeReferral(); }} data-testid="referral-modal">
+          <div className="ref-modal" role="dialog" aria-modal="true" aria-labelledby="ref-modal-title">
+            <button type="button" className="ref-close" onClick={closeReferral} aria-label={t("referralClose")}><X className="w-5 h-5" /></button>
+            <h2 className="ref-modal-title" id="ref-modal-title">{t("referralModalTitle")}</h2>
+            <p className="ref-modal-sub">{t("referralModalSub", { pct: refPct })}</p>
+            {refInfo.unlocked && (
+              <div className="ref-unlocked" data-testid="referral-unlocked">
+                <Check className="ref-unlocked-icon" aria-hidden="true" />
+                <span>
+                  <b>{withBox(t("referralUnlockedTitle", { price: MARK }), refPrice)}</b>
+                  <span className="ref-unlocked-note">{t("referralUnlockedNote", { price: refPrice, regular: refInfo.regular })}</span>
+                </span>
+              </div>
+            )}
+            <div className="ref-field" data-testid="referral-field">
+              <span className="ref-link" data-testid="referral-link" title={refLink}>{refLink || (refError ? t("referralLoadError") : "…")}</span>
+              <button type="button" className={`ref-copy${refCopied ? " copied" : ""}`} onClick={copyRefLink} disabled={!refLink} aria-label={refCopied ? t("referralCopied") : t("referralCopy")} data-testid="referral-copy">
+                {refCopied ? <Check className="w-5 h-5" /> : <Copy className="w-5 h-5" />}
+                {refCopied && <span className="ref-copied-label" role="status">{t("referralCopied")}</span>}
+              </button>
+            </div>
+            <p className="ref-modal-text">{t("referralModalText")}</p>
+          </div>
+        </div>
+      )}
       {/* Header with close button (left) */}
       <header className="upgrade-header">
         <button className="upgrade-close-btn" onClick={() => navigate("/")}>
@@ -593,15 +677,36 @@ const UpgradePage = () => {
             Otherwise the regular $20 Starter, which has no watermark, plus Creator. */}
         {(() => {
           const threeUp = billingCycle === "monthly" && !!starterIntro?.show;
+          const showRef = billingCycle === "monthly" && refInfo.enabled !== false;
+          const unlocked = !!refInfo.unlocked;
+          const banner = showRef && (
+            <button type="button" className={`ref-banner${unlocked ? " unlocked" : ""}`} onClick={openReferral} data-testid="referral-banner">
+              <span className="ref-banner-text">
+                <span className="ref-banner-title" data-testid="referral-banner-title">
+                  {unlocked
+                    ? withBox(t("referralUnlockedTitle", { price: MARK }), refPrice)
+                    : withBox(t("referralGetOff", { pct: MARK }), refPct)}
+                </span>
+                <span className="ref-banner-sub">
+                  {unlocked ? t("referralPriceNote", { first: refPrice, regular: refInfo.regular }) : t("referralBannerSub")}
+                </span>
+              </span>
+              <ChevronRight className="ref-banner-chevron" aria-hidden="true" />
+            </button>
+          );
           return (
-            <div className={`upgrade-pricing-cards${threeUp ? " three" : ""}`} data-testid="pricing-cards">
+            <div className={`upgrade-pricing-cards${threeUp ? " three" : ""}${showRef ? " has-ref" : ""}`} data-testid="pricing-cards">
               {threeUp ? (
                 <>
                   <PricingCard plan={plans.starter} planKey="starter" />
+                  {banner}
                   <PricingCard plan={plans.starterplus} planKey="starterplus" />
                 </>
               ) : (
-                <PricingCard plan={{ ...plans.starterplus, name: plans.starter.name }} planKey="starter" />
+                <>
+                  <PricingCard plan={{ ...plans.starterplus, name: plans.starter.name }} planKey="starter" />
+                  {banner}
+                </>
               )}
               <PricingCard plan={plans.pro} planKey="pro" />
             </div>

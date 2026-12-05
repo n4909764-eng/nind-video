@@ -8,6 +8,7 @@ import extraPt from "../i18n/pt.js";
 import landing from "../i18n/landing.js";
 import authStrings from "../i18n/auth.js";
 import retentionStrings from "../i18n/retention.js";
+import referralStrings from "../i18n/referral.js";
 
 // Translations for the app
 export const translations = {
@@ -685,6 +686,7 @@ Object.keys(EXTRA).forEach((l) => { translations[l] = { ...(translations[l] || {
 // Public landing / footer / info-page chrome (t126)
 Object.keys(landing).forEach((l) => { translations[l] = { ...(translations[l] || {}), ...landing[l], ...authStrings[l] }; });
 Object.keys(retentionStrings).forEach((l) => { translations[l] = { ...(translations[l] || {}), ...retentionStrings[l] }; });
+Object.keys(referralStrings).forEach((l) => { translations[l] = { ...(translations[l] || {}), ...referralStrings[l] }; });
 
 export const SUPPORTED_LANGS = ["en", "fr", "de", "pt", "es", "ru"];
 

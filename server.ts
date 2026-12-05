@@ -1,4 +1,5 @@
 import { PLANS, findPlan, planByVariant, createCheckout, createCheckoutFor, verifyWebhook, pick, PlanDef, TOPUPS, topUpByVariant, STARTER_INTRO, isIntroVariant } from './whop';
+import { ensureRefCode, backfillRefCodes, applyReferral, noteSignals, availableRewards, consumeReward, publicReferral, referralStats, parseCookies, REF_COOKIE, DEVICE_COOKIE, REFERRAL_PERCENT, REFERRAL_PRICE, RefDb, Signals } from './referral';
 import express, { Request, Response } from 'express';
 import path from 'path';
 import fs from 'fs';
@@ -128,6 +129,14 @@ interface User {
   mod_flagged?: boolean;       // set after 10 violations: generation disabled until an admin clears it
   subscribed_at?: string;      // when the current subscription started (admin stats)
   retention_grace_until?: string; // after a downgrade/expiry, don't wipe until this time
+  // referral program (see referral.ts)
+  ref_code?: string;
+  referred_by?: string;
+  ref_rewards_earned?: number;
+  ref_rewards_used?: number;
+  ref_consumed_keys?: string[];
+  ip_hashes?: string[];
+  device_hashes?: string[];
 }
 
 interface Database {
@@ -143,6 +152,8 @@ interface Database {
   intro_settings?: { enabled: boolean; limit: number; updated_at?: string }; // admin: Starter intro on/off + limit
   retention_settings?: { free: number; intro: number; starter: number; creator: number; grace_days: number; updated_at?: string };
   retention_live_at?: string;
+  referrals?: any[];                         // referral signups: rewarded / rejected with a reason code (hashed signals only)
+  referral_salt?: string;
   whop_topups?: Record<string, { user_id: string; credits: number; created_at: string }>;
   support_requests?: SupportRequest[];
   sessions?: Record<string, SessionRec>;     // sha256(token) -> session
@@ -156,6 +167,7 @@ interface Database {
 interface PaymentRec {
   id: string; user_id: string; kind: 'subscription' | 'topup'; plan_key?: string; credits: number; amount_usd: number; promo?: boolean; created_at: string;
   referred?: boolean;                                                   // webhook showed an affiliate on the payment
+  referral?: boolean;                                                   // first payment on the Starter Referral price (35% off)
   fees?: { whop: number; affiliate: number; other: number; at: string }; // actual fee lines from Whop (GET /payments/{id}/fees)
   fee_tries?: number;
 }
@@ -413,9 +425,10 @@ mountAdmin(app, {
   topups: TOPUPS,
   openrouterUsage,
   intro: {
-    get: () => ({ ...starterPromoState(), price: STARTER_INTRO.price, regular: STARTER_INTRO.regular }),
+    get: () => ({ ...starterPromoState(), price: STARTER_INTRO.price, regular: STARTER_INTRO.regular, public_visible: introPublic() }),
     set: updateIntroSettings,
   },
+  referral: { stats: () => ({ ...referralStats(db as unknown as RefDb), enabled: !!introSettings().enabled }) },
   retention: {
     get: () => getRetentionSettings(db),
     set: (patch) => setRetentionSettings(db, patch),
@@ -501,6 +514,30 @@ setInterval(() => {
 }, 3600_000).unref?.();
 const clientIp = (req: Request) => String(req.ip || req.socket.remoteAddress || 'ip');
 
+/** Referral code and device id come from the body (localStorage copy) or the first-party cookies the client sets. */
+function refInputs(req: Request): { ref?: string; signals: Signals } {
+  const ck = parseCookies(req.headers.cookie);
+  const b = (req.body && typeof req.body === 'object') ? req.body : {};
+  const ref = typeof b.ref === 'string' && b.ref ? b.ref : ck[REF_COOKIE];
+  const device = typeof b.device === 'string' && b.device ? b.device : ck[DEVICE_COOKIE];
+  return { ref, signals: { ip: clientIp(req), device } };
+}
+
+/** Run once for a freshly created account. Logs a counts-only line; never throws into the signup flow. */
+function onNewAccount(user: User, req: Request) {
+  try {
+    const { ref, signals } = refInputs(req);
+    ensureRefCode(db as unknown as RefDb, user);
+    noteSignals(db as unknown as RefDb, user, signals);
+    const r = applyReferral(db as unknown as RefDb, user, ref, signals);
+    if (r.status !== 'none') console.log(`[referral] signup ${r.status}${r.reason && r.status === 'rejected' ? ` (${r.reason})` : ''}`);
+  } catch (e: any) { console.error('[referral] error', e?.message); }
+}
+/** Existing account signs in: remember where from, so later signups can be compared with it. */
+function onLogin(user: User, req: Request) {
+  try { noteSignals(db as unknown as RefDb, user, refInputs(req).signals); ensureRefCode(db as unknown as RefDb, user); } catch (_) {}
+}
+
 // ======================= CREDITS =======================
 // $0.01 of real OpenRouter API cost = 1 credit. Real cost is summed per video
 // (usage.cost from every OpenRouter response) and charged when the job finishes.
@@ -561,6 +598,14 @@ function introSettings() {
   if (!db.intro_settings) db.intro_settings = { enabled: true, limit: STARTER_INTRO.defaultLimit };
   return db.intro_settings;
 }
+/**
+ * The $12.99 intro is no longer shown to everybody. A user sees it when they have an unused referral reward
+ * ("unlocked"); the public first-300 offer only comes back with INTRO_OFFER_ENABLED=1. The admin toggle is the kill switch
+ * for both. A referral reward is not limited by the 300-slot cap: it is earned, and rewards have their own anti-abuse caps.
+ */
+const introPublic = () => process.env.INTRO_OFFER_ENABLED === '1';
+const introUnlocked = (user?: User) => !!user && !!introSettings().enabled && availableRewards(user) > 0 && starterPromoEligible(user);
+const introForUser = (user?: User) => introUnlocked(user) || (introPublic() && starterPromoState().active && starterPromoEligible(user));
 function starterPromoState() {
   const cfg = introSettings();
   const users = new Set((db.payments_log || []).filter((p) => p.promo).map((p) => p.user_id));
@@ -712,6 +757,7 @@ function recoverInterruptedJobs() {
   if (n) { console.warn(`[startup] ${n} interrupted job(s) marked as failed/restored`); saveDb(); }
 }
 recoverInterruptedJobs();
+try { const n = backfillRefCodes(db as unknown as RefDb); if (n) { console.log(`[referral] invite codes created for ${n} existing account(s)`); saveDb(); } } catch (e: any) { console.error('[referral] backfill failed', e?.message); }
 
 // Video Generation Worker
 async function processVideoGeneration(projectId: string, isModification = false, modificationPrompt = '', budgetUsd?: number, editAttachments: string[] = [], opts?: { stub?: string }) {
@@ -1022,6 +1068,10 @@ app.post('/api/auth/verify-code', (req: Request, res: Response) => {
       created_at: new Date().toISOString(),
     };
     db.users[userId] = user;
+    onNewAccount(user, req); // referral counts only here: a NEW account created through the link
+    saveDb();
+  } else {
+    onLogin(user, req);
     saveDb();
   }
 
@@ -1141,11 +1191,12 @@ app.delete('/api/auth/me', (req: Request, res: Response) => {
   res.json({ success: true });
 });
 
-function findOrCreateGoogleUser(profile: GoogleProfile): User {
+function findOrCreateGoogleUser(profile: GoogleProfile, req?: Request): User {
   const email = profile.email.toLowerCase().trim();
   let user = Object.values(db.users).find((u) => (u.email || '').toLowerCase() === email);
   if (user) {
     mergeGoogleProfile(user, profile);
+    if (req) onLogin(user, req);
     saveDb();
     return user;
   }
@@ -1166,6 +1217,7 @@ function findOrCreateGoogleUser(profile: GoogleProfile): User {
     authProvider: 'google',
   };
   db.users[userId] = user;
+  if (req) onNewAccount(user, req);
   saveDb();
   return user;
 }
@@ -1176,7 +1228,7 @@ app.get('/api/auth/google/start', (req: Request, res: Response) => {
 
 app.get('/api/auth/google/callback', async (req: Request, res: Response) => {
   await handleGoogleCallback(req, res, authOrigin(req, publicUrl(req)), (profile) => {
-    const user = findOrCreateGoogleUser(profile);
+    const user = findOrCreateGoogleUser(profile, req);
     const token = createSession(user.user_id);
     return { user: publicUser(user, { token }), token };
   });
@@ -1798,6 +1850,15 @@ function processWhopEvent(evt: any): string {
     // First paid payment on the hidden intro price ($12.99) uses up one intro slot (once per user).
     // Its later renewals ($20, same Whop price) are regular Starter payments.
     const promoUsed = isIntroVariant(pick.variant(d)) && !user.starter_promo_used;
+    // The intro payment is the ONLY place a referral reward is consumed (one per paid intro). The key is the Whop membership
+    // (or the first payment id), so renewals of the same membership and retried events never consume again.
+    let referralFirst = false;
+    if (promoUsed && availableRewards(user) > 0) {
+      const key = pick.membership(d) || `pay:${payId}`;
+      const r = consumeReward(user, key);
+      referralFirst = r === 'consumed';
+      console.log(`[whop] intro payment: referral reward ${r}`);
+    }
     if (promoUsed) { user.starter_promo_used = true; db.starter_promo_count = (db.starter_promo_count || 0) + 1; }
     // the $12.99 month keeps the watermark; any later $20+ payment lifts it
     activateSubscription(user, plan, pick.membership(d), { intro_period: promoUsed });
@@ -1808,7 +1869,7 @@ function processWhopEvent(evt: any): string {
     user.period_end = new Date(now + (plan.cycle === 'annual' ? 365 : 30) * DAY).toISOString();
     if (payId) db.whop_payments![payId] = user.user_id;
     liftWatermarks(user);
-    logPayment({ id: payId || `s_${Date.now()}`, user_id: user.user_id, kind: 'subscription', referred: hasAffiliate(d) || undefined, plan_key: plan.key, credits: plan.credits, amount_usd: paidAmount(d, promoUsed ? STARTER_INTRO.price : plan.price), promo: promoUsed || undefined, created_at: new Date().toISOString() });
+    logPayment({ id: payId || `s_${Date.now()}`, user_id: user.user_id, kind: 'subscription', referred: hasAffiliate(d) || undefined, plan_key: plan.key, credits: plan.credits, amount_usd: paidAmount(d, promoUsed ? STARTER_INTRO.price : plan.price), promo: promoUsed || undefined, referral: referralFirst || undefined, created_at: new Date().toISOString() });
     console.log(`[whop] ${payId} -> ${user.user_id} ${plan.key} (+${plan.credits} credits, reason ${d.billing_reason || '-'})`);
     return 'granted';
   }
@@ -1881,15 +1942,30 @@ app.get('/api/subscription/plans', (_req: Request, res: Response) => {
   });
 });
 
+// The signed-in user's invite code and discount state (the page builds https://<origin>/?ref=CODE from it).
+app.get('/api/referral', (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const user = requireUser(req, res);
+  if (!user) return;
+  if (!rateOk(`refget:${user.user_id}`, 120, 60 * 60_000)) return res.status(429).json({ error: 'rate_limited' });
+  const before = user.ref_code;
+  const out = publicReferral(db as unknown as RefDb, user);
+  if (!before) saveDb();
+  res.json({ ...out, unlocked: introUnlocked(user), price: STARTER_INTRO.price });
+});
+
 // Public, read-only: is the Starter intro price live? No counts or limits are exposed.
 app.get('/api/subscription/offer', (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
   const user = sessionUser(req);
-  const introActive = starterPromoState().active;
+  const introActive = introPublic() && starterPromoState().active;
   const eligible = starterPromoEligible(user);
+  const unlocked = introUnlocked(user);
   res.json({
     introActive,
-    starter_intro: { active: introActive, eligible, show: introActive && eligible, price: STARTER_INTRO.price, regular: STARTER_INTRO.regular },
+    starter_intro: { active: introActive || unlocked, eligible, show: introForUser(user), unlocked, price: STARTER_INTRO.price, regular: STARTER_INTRO.regular },
+    // The banner exists while the admin toggle is on; "unlocked" is true when this user earned the intro price.
+    referral: { enabled: !!introSettings().enabled, percent: REFERRAL_PERCENT, price: REFERRAL_PRICE, regular: STARTER_INTRO.regular, unlocked },
     retention: publicRetention(getRetentionSettings(db)),
   });
 });
@@ -1903,8 +1979,9 @@ app.post('/api/subscription/checkout', async (req: Request, res: Response) => {
   if (!plan) return res.status(400).json({ error: 'unknown_plan' });
   const sessionId = `chk_${crypto.randomBytes(8).toString('hex')}`;
   try {
-    // Decided at request time: intro price only while the admin offer is live and this user never used it.
-    const intro = plan.key === STARTER_INTRO.planKey && req.body?.intro !== false && starterPromoEligible(user) && starterPromoState().active;
+    // Decided at request time, server side: the $12.99 intro only for a first-time buyer with an unused referral reward
+    // (or while the public offer is switched on). The reward is only checked here; the webhook consumes it once the payment succeeds.
+    const intro = plan.key === STARTER_INTRO.planKey && req.body?.intro !== false && introForUser(user);
     const co = await createCheckout(plan, user.user_id, `${publicUrl(req)}/subscription/success?session_id=${sessionId}`, intro);
     db.whop_checkouts![sessionId] = { user_id: user.user_id, plan_key: plan.key, created_at: new Date().toISOString() };
     saveDb();

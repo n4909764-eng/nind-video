@@ -304,6 +304,7 @@ function IntroCard() {
         </div>
         <span className={`intro-badge ${st.active ? "on" : "off"}`} data-testid="adm-intro-status">{status}</span>
       </div>
+      {!st.public_visible && <div className="intro-sub" data-testid="adm-intro-hidden">The $12.99 intro is shown only to users who earned it through an invite. Set INTRO_OFFER_ENABLED=1 on the server to show it to everyone again (first slots only).</div>}
       <div className="intro-usage">
         <div className="intro-usage-top"><span>Used slots</span><b data-testid="adm-intro-used">{fmtNum(st.used)} / {fmtNum(st.limit)}</b></div>
         <div className="intro-bar"><i style={{ width: `${pct}%` }} /></div>
@@ -370,6 +371,41 @@ function ProfitCard({ fin, period }) {
   );
 }
 
+
+// Referral program: counts only (no e-mails, IPs or device ids).
+function ReferralCard() {
+  const [st, setSt] = useState(null);
+  const [err, setErr] = useState("");
+  useEffect(() => { api("referrals").then(setSt).catch(() => setErr("Could not load")); }, []);
+  if (!st) return <div className="intro-card" data-testid="adm-referral">{err || "Loading..."}</div>;
+  const rows = [
+    ["Signups through invites", st.signups_rewarded],
+    ["Active inviters", st.inviters],
+    ["Rewards issued", st.rewards_issued],
+    ["Rewards used (paid)", st.rewards_used],
+    ["Rewards open", st.rewards_open],
+    ["Last 24 hours", st.last_24h],
+    ["Blocked signups", st.signups_rejected],
+  ];
+  const reasons = Object.entries(st.rejected_by_reason || {});
+  return (
+    <div className="intro-card" data-testid="adm-referral">
+      <div className="intro-head">
+        <div>
+          <div className="intro-title">Referral program</div>
+          <div className="intro-sub">A qualifying signup unlocks the {fmtUsd(st.price)} Starter intro (first month, then {fmtUsd(20)}/mo) for the inviter. It is used up only when Whop confirms that payment. Not limited by the intro slot cap; the intro switch below turns the whole program off.</div>
+        </div>
+        <span className={`intro-badge ${st.enabled ? "on" : "off"}`} data-testid="adm-referral-status">{st.enabled ? "On" : "Off"}</span>
+      </div>
+      <div className="retention-grid">
+        {rows.map(([k, v]) => (
+          <div className="intro-limit" key={k}><span>{k}</span><b data-testid={`adm-referral-${k.toLowerCase().replace(/[^a-z]+/g, "-")}`}>{fmtNum(v)}</b></div>
+        ))}
+      </div>
+      {reasons.length > 0 && <div className="intro-sub">Blocked: {reasons.map(([r, n]) => `${r.replace(/_/g, " ")} ${n}`).join(", ")}</div>}
+    </div>
+  );
+}
 
 function RetentionCard() {
   const [st, setSt] = useState(null);
@@ -442,6 +478,7 @@ function FinanceTab({ fin, period }) {
   ];
   return (
     <>
+      <ReferralCard />
       <IntroCard />
       <RetentionCard />
       <div className="fin-grid">

@@ -18,7 +18,7 @@ import bcrypt from 'bcryptjs';
 type AnyDb = any;
 interface IntroCtl { get: () => any; set: (patch: { enabled?: unknown; limit?: unknown }) => any }
 interface RetentionCtl { get: () => any; set: (patch: Record<string, unknown>) => any }
-interface Deps { getDb: () => AnyDb; saveDb: () => void; distDir: string; plans: any[]; topups: any[]; intro?: IntroCtl; retention?: RetentionCtl; openrouterUsage?: () => Promise<any> }
+interface Deps { getDb: () => AnyDb; saveDb: () => void; distDir: string; plans: any[]; topups: any[]; intro?: IntroCtl; retention?: RetentionCtl; referral?: { stats: () => any }; openrouterUsage?: () => Promise<any> }
 
 const DAY = 86400000;
 const BOT_UA = /bot|crawl|spider|slurp|preview|facebookexternalhit|embedly|curl|wget|python|java\/|go-http|headless|lighthouse|pingdom|uptime|monitor/i;
@@ -444,6 +444,7 @@ export function mountAdmin(app: Express, d: Deps) {
         try { return res.json(d.intro.set({ enabled: b.enabled, limit: b.limit })); }
         catch { return res.status(400).json({ error: 'bad_limit' }); }
       }
+      if (d.referral && req.method === 'GET' && sub === '/api/referrals') return res.json(d.referral.stats());
       if (d.retention && req.method === 'GET' && sub === '/api/retention') return res.json(d.retention.get());
       if (d.retention && req.method === 'POST' && sub === '/api/retention') {
         try { return res.json(d.retention.set(req.body || {})); }

@@ -84,7 +84,7 @@ export async function createCheckoutFor(variantId: string, metadata: Record<stri
   return { url: link, mode: 'link' };
 }
 
-/** `intro` sends the buyer to the Starter intro price ($12.99 first month) instead of the plan's own price. */
+/** `intro` sends the buyer to the Starter intro price ($12.99 first month, then $20) instead of the plan's own price. */
 export function createCheckout(plan: PlanDef, userId: string, redirectUrl: string, intro = false) {
   const metadata: Record<string, string> = { nind_user_id: userId, nind_plan: plan.key };
   if (intro) metadata.nind_intro = '1';

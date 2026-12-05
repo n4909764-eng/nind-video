@@ -3,6 +3,7 @@ import { useNavigate, Link } from "react-router-dom";
 import { ArrowLeft, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import axios from "axios";
+import { referralPayload } from '../utils/referral';
 import { setSessionToken } from "../lib/session";
 import { useAppLanguage } from "../utils/translations";
 
@@ -130,6 +131,7 @@ const AuthPage = () => {
         email: email.trim(),
         code,
         mode,
+        ...referralPayload(),
       });
 
       const userData = res.data?.user || res.data;
